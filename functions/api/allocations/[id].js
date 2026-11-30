@@ -42,7 +42,7 @@ function returnLine(today, memo) {
 async function markReturned(db, row, memo, today, now) {
   const returnMemo = cleanText(memo, 200);
   await db.prepare(
-    "UPDATE allocations SET state = 'returned', returned_at = COALESCE(returned_at, ?), updated_at = ?, memo = ? WHERE id = ?"
+    "UPDATE allocations SET state = 'returned', returned_at = ?, updated_at = ?, memo = ? WHERE id = ?"
   ).bind(today, now, returnMemo ? withMemo(row.memo, returnLine(today, returnMemo)) : row.memo, row.id).run();
   if (!returnMemo) return null;
   return recordReturnNote(db, {

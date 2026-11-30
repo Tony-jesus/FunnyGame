@@ -27,6 +27,10 @@ Google Material 톤의 깔끔한 화면, **Cloudflare Pages + D1** 구조라서 
 |---|---|
 | ![현 위치](docs/preview_17_whereabouts.png) | ![게임 추가](docs/preview_11_add_game.png) |
 
+| 📝 새 필요 신청 — 사용 날짜 주차 버튼 | 📅 이번 주 대여 및 반납 — 주차 선택 |
+|---|---|
+| ![신청](docs/preview_4_need.png) | ![주차](docs/preview_19_week.png) |
+
 ---
 
 ## 1. 무엇을 할 수 있나요

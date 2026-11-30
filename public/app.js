@@ -147,7 +147,7 @@ function statesForRelation(relation) {
 function allocStateSelectHtml(a) {
   const opts = statesForRelation(a.relation);
   if (!opts.includes(a.state)) opts.push(a.state);
-  return '<select class="state-select st-' + a.state + '" data-alloc-state="' + a.id + '" data-rel="' + a.relation + '" aria-label="대여 상태">' +
+  return '<select class="state-select st-' + a.state + '" data-alloc-state="' + a.id + '" data-state="' + a.state + '" data-rel="' + a.relation + '" aria-label="대여 상태">' +
     opts.map(s => '<option value="' + s + '"' + (s === a.state ? ' selected' : '') + (s === 'reserved' ? ' disabled' : '') + '>' + allocStateLabel(s) + '</option>').join('') +
     '</select>';
 }
@@ -1365,13 +1365,16 @@ function findAnyAllocation(id) {
   return fromNeeds.find(a => a.id === Number(id)) || state.rentals.find(a => a.id === Number(id)) || null;
 }
 
-function openReturnModal(id, label, ctx) {
+function openReturnModal(id, label, ctx, opts) {
+  const o = opts || {};
   const a = ctx ? Object.assign({}, ctx) : findAnyAllocation(id);
-  const actionLabel = label || '반납 완료';
+  const editMode = o.mode === 'edit';
+  const actionLabel = editMode ? '반납 메모 수정' : (label || '반납 완료');
+  const memo = o.memo !== undefined ? o.memo : (editMode && a ? lastReturnMemo(a.memo) : '');
   const ownerNote = a && a.ownerNote ? '<div class="note-inline" style="margin-bottom:10px">⚠ ' + esc(a.ownerNote) + '</div>' : '';
   openModal(
     '<div class="modal-head"><h2>' + esc(actionLabel) + '</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
-    '<form id="returnForm" data-id="' + id + '"><div class="modal-body">' +
+    '<form id="returnForm" data-id="' + id + '" data-mode="' + (editMode ? 'edit' : (o.mode || 'return')) + '"><div class="modal-body">' +
       (a ? (() => {
         const owner = a.ownerName || a.providerName || '';
         const dir = a.relation === 'lent'
@@ -1381,14 +1384,26 @@ function openReturnModal(id, label, ctx) {
       })() : '') +
       ownerNote +
       '<div class="form-row"><label for="returnMemo">부속품 · 특이사항 (선택)</label>' +
-        '<textarea class="input" id="returnMemo" rows="3" maxlength="200" placeholder="예: 주사위 1개 분실 / 카드 상태 양호 / 이상 없음"></textarea></div>' +
+        '<textarea class="input" id="returnMemo" rows="3" maxlength="200" placeholder="예: 주사위 1개 분실 / 카드 상태 양호 / 이상 없음">' + esc(memo) + '</textarea></div>' +
       '<div class="chips"><button type="button" class="chip" data-action="fill-return" data-text="이상 없음">이상 없음</button>' +
         '<button type="button" class="chip" data-action="fill-return" data-text="부속품 확인 필요">부속품 확인 필요</button>' +
         '<button type="button" class="chip" data-action="fill-return" data-text="">지우기</button></div>' +
-      '<p class="small muted" style="margin:10px 0 0">적은 내용은 빌려준 분의 이 게임 특이사항으로도 기록되어, 다음에 빌릴 때 ⚠ 배지로 보입니다.</p>' +
+      '<p class="small muted" style="margin:10px 0 0">' + (editMode
+        ? '고친 내용은 배정 메모와 빌려준 분의 게임 특이사항에 함께 반영됩니다.'
+        : '적은 내용은 빌려준 분의 이 게임 특이사항으로도 기록되어, 다음에 빌릴 때 ⚠ 배지로 보입니다. 비워 두고 바로 완료해도 됩니다.') + '</p>' +
     '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button>' +
-      '<button class="btn filled" type="submit">' + esc(actionLabel) + '</button></div></form>'
+      '<button class="btn filled" type="submit">' + (editMode ? '메모 저장' : esc(actionLabel)) + '</button></div></form>'
   );
+}
+
+/** 배정 메모에서 마지막으로 적은 반납 메모만 골라냅니다. ('2026-11-30 반납: …') */
+function lastReturnMemo(memo) {
+  const parts = String(memo || '').split(' | ');
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const m = /^\d{4}-\d{2}-\d{2} 반납: ([\s\S]*)$/.exec(parts[i]);
+    if (m) return m[1].trim();
+  }
+  return '';
 }
 
 async function openNotes(gameId, gameName) {
@@ -1547,12 +1562,18 @@ function renderRentals(main) {
 function rentalsRows(items) {
   if (!items.length) return '<tr><td colspan="8"><div class="empty"><div class="big">📦</div><b>해당하는 대여 건이 없습니다.</b></div></td></tr>';
   return items.map(a => {
+    const returnMemo = a.state === 'returned' ? lastReturnMemo(a.memo) : '';
     const acts = [];
     if (a.state === 'reserved' || a.state === 'active') {
       acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
     }
     if (a.state === 'reserved') {
       acts.push('<button class="btn xs text danger" data-action="alloc-cancel" data-id="' + a.id + '">취소</button>');
+    }
+    /* 반납 완료 행 — 언제든 반납 메모(부속품·특이사항)를 더하거나 고칩니다. */
+    if (a.state === 'returned') {
+      acts.push('<button class="btn xs text" data-action="alloc-return-note" data-id="' + a.id + '" title="' +
+        esc(returnMemo || '부속품 부족·파촐 등 특이사항을 적어 두세요.') + '">' + (returnMemo ? '메모 수정' : '반납 메모') + '</button>');
     }
     const meName = state.me ? state.me.name : '';
     const owner = a.ownerName || a.providerName;
@@ -1561,7 +1582,8 @@ function rentalsRows(items) {
       : a.relation === 'lent' ? '<span class="badge self">→ ' + esc(a.requesterName) + ' 님께</span>'
       : '<span class="badge self">내가 사용</span>';
     return '<tr data-state="' + a.state + '">' +
-      '<td class="name">' + esc(a.gameName) + (a.ownerNote ? '<span class="note-line">⚠ ' + esc(a.ownerNote) + '</span>' : '') + '<span class="cat">' + esc(a.category || '') + ' · <b>' + esc(owner) + ' 님 소유</b></span></td>' +
+      '<td class="name">' + esc(a.gameName) + (a.ownerNote ? '<span class="note-line">⚠ ' + esc(a.ownerNote) + '</span>' : '') + '<span class="cat">' + esc(a.category || '') + ' · <b>' + esc(owner) + ' 님 소유</b></span>' +
+        (returnMemo ? '<span class="return-memo">📝 반납 메모: ' + esc(returnMemo) + '</span>' : '') + '</td>' +
       '<td>' + rel + '</td>' +
       '<td><span class="qty">' + a.qty + '</span></td>' +
       '<td class="state-cell">' + allocStateSelectHtml(a) +
@@ -2033,6 +2055,12 @@ document.addEventListener('click', async (ev) => {
     openReturnModal(Number(el.dataset.id), el.dataset.label || '반납 완료');
     return;
   }
+  if (action === 'alloc-return-note') {
+    const id = Number(el.dataset.id);
+    const a = state.rentals.find(x => x.id === id) || findAnyAllocation(id);
+    openReturnModal(id, '반납 메모', a || null, { mode: 'edit' });
+    return;
+  }
   if (action === 'open-notes') {
     openNotes(Number(el.dataset.id), el.dataset.name);
     return;
@@ -2258,11 +2286,18 @@ document.addEventListener('submit', async (ev) => {
   if (form.id === 'returnForm') {
     ev.preventDefault();
     const id = Number(form.dataset.id);
+    const mode = form.dataset.mode || 'return';
+    const editMode = mode === 'edit';
     const memo = ($('#returnMemo') && $('#returnMemo').value || '').trim();
+    if (editMode && !memo) { toast('반납 메모 내용을 적어 주세요.', 'error'); return; }
     try {
-      const data = await api('allocations/' + id, { method: 'PATCH', body: { action: 'return', memo } });
+      const body = editMode ? { action: 'return-note', memo }
+        : mode === 'status' ? { action: 'status', state: 'returned', memo }
+        : { action: 'return', memo };
+      const data = await api('allocations/' + id, { method: 'PATCH', body });
       closeModal();
-      toast(data.note ? '반납 완료 — 특이사항도 기록했습니다.' : '반납 완료 — 가용 수량이 바로 복구되었습니다.', 'success');
+      toast(editMode ? '반납 메모를 저장했습니다.'
+        : (data.note ? '반납 완료 — 특이사항도 기록했습니다.' : '반납 완료 — 가용 수량이 바로 복구되었습니다.'), 'success');
       reloadNeedsViews(); await refreshAfterLoanChange();
     } catch (err) { toast(err.message, 'error'); }
     return;
@@ -2339,6 +2374,13 @@ document.addEventListener('change', (ev) => {
   if (sel) {
     const id = Number(sel.dataset.allocState);
     const target = sel.value;
+    /* 반납 완료는 반납 메모(부속품·특이사항)를 받은 뒤에 저장 — 취소하면 선택기는 원래 상태로 되돌립니다. */
+    if (target === 'returned') {
+      const a = state.rentals.find(x => x.id === id) || findAnyAllocation(id);
+      sel.value = sel.dataset.state || 'active';
+      openReturnModal(id, '반납 완료', a || null, { mode: 'status' });
+      return;
+    }
     (async () => {
       try {
         await api('allocations/' + id, { method: 'PATCH', body: { action: 'status', state: target } });

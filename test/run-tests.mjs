@@ -1394,7 +1394,7 @@ test('내 대여 관리 — 상태는 인라인 선택기(대여 요청·대여 
   assert(!appJs.includes('data-label=\"반납했어요\">반납했어요'), '중복 반납 버튼 없음');
   const rentalRows = appJs.slice(appJs.indexOf('function rentalsRows'), appJs.indexOf('async function loadRentals'));
   assert(!rentalRows.includes('alloc-activate'), '받았어요 버튼 제거');
-  assert(!rentalRows.includes('alloc-return'), '반납했어요 버튼 제거');
+  assert(!rentalRows.includes('data-action="alloc-return"'), '반납했어요 버튼 제거');
   assert(rentalRows.includes('alloc-extend'), '연장은 유지');
   assert(rentalRows.includes('alloc-cancel'), '취소는 유지');
   assert(rentalRows.includes('state-time'), '변경 시각 표시');
@@ -2274,6 +2274,169 @@ test('2027년 시트 데이터도 회색(기존 시트 기록) · 기입 시각 
   const sheetEntries = (hist2027.data.entries || []).filter(e => e.origin === 'sheet');
   assert(sheetEntries.length > 0, '2027 시트 항목');
   assert(sheetEntries.every(e => !e.createdKst), '시트 항목엔 기입 시각 없음');
+});
+
+/* =====================================================================
+   27. 반납 메모 — 내 대여 관리에서 '반납 완료' 선택 · 반납 완료 후 메모 수정
+   ===================================================================== */
+console.log('\n[27] 반납 메모 — 반납 완료 선택 · 메모 수정');
+
+/* 화면 — 상태 선택기에서 '반납 완료'를 고르면 반납 메모 모달 */
+const rmSel = stateFx.allocStateSelectHtml({ id: 9, state: 'active', relation: 'borrowed' });
+test('상태 선택기 — 지금 상태(data-state)를 들고 있어 취소하면 되돌릴 수 있음', () => {
+  assert(rmSel.includes('data-state="active"'), 'data-state');
+  assert(rmSel.includes('data-alloc-state="9"'), '대여 번호');
+});
+const rmChange = appJs.slice(appJs.indexOf("const sel = ev.target.closest('[data-alloc-state]')"), appJs.indexOf("const cb = ev.target.closest('[data-cand-check]')"));
+test('반납 완료를 고르면 반납 메모 모달 — 저장 전에는 상태를 바꾸지 않음', () => {
+  assert(rmChange.includes("if (target === 'returned')"), '반납 완료 분기');
+  assert(rmChange.includes('sel.value = sel.dataset.state'), '취소 → 원래 상태로 복원');
+  assert(rmChange.includes("openReturnModal(id, '반납 완료', a || null, { mode: 'status' })"), '반납 메모 모달 열기');
+  assert(rmChange.indexOf("if (target === 'returned')") < rmChange.indexOf("await api('allocations/' + id"), '모달이 먼저');
+});
+
+const rmModal = appJs.slice(appJs.indexOf('function openReturnModal'), appJs.indexOf('/** 배정 메모에서 마지막으로'));
+test('반납 메모 모달 — 비워두고 저장 가능 · 수정 모드는 기존 메모를 채움', () => {
+  assert(rmModal.includes('id="returnMemo"'), '메모 입력');
+  assert(rmModal.includes("esc(memo)"), '기존 메모 채움');
+  assert(rmModal.includes('비워 두고 바로 완료해도 됩니다.'), '비워두기 안내');
+  assert(rmModal.includes("editMode ? '반납 메모 수정'"), '수정 제목');
+  assert(rmModal.includes("(editMode && a ? lastReturnMemo(a.memo) : '')"), '기존 반납 메모 읽기');
+  assert(rmModal.includes("data-mode="), '저장 모드 표시');
+  assert(rmModal.includes("(o.mode || 'return')"), '기본 모드');
+});
+const rmSubmit = appJs.slice(appJs.indexOf("if (form.id === 'returnForm')"), appJs.indexOf("if (form.id === 'noteEditForm')"));
+test('반납 메모 저장 — 선택기는 status+state, 수정은 return-note', () => {
+  assert(rmSubmit.includes("mode === 'status' ? { action: 'status', state: 'returned', memo }"), '상태 선택 저장');
+  assert(rmSubmit.includes("{ action: 'return-note', memo }"), '메모 수정 저장');
+  assert(rmSubmit.includes("editMode && !memo"), '수정은 빈 내용 막음');
+  assert(rmSubmit.includes('refreshAfterLoanChange()'), '새로고침');
+});
+
+test('반납 완료 행 — 할 일에 반납 메모/메모 수정 버튼 · 적은 메모 표시', () => {
+  const rows = appJs.slice(appJs.indexOf('function rentalsRows'), appJs.indexOf('async function loadRentals'));
+  assert(rows.includes('data-action="alloc-return-note"'), '버튼');
+  assert(rows.includes("(returnMemo ? '메모 수정' : '반납 메모')"), '라벨');
+  assert(rows.includes('lastReturnMemo(a.memo)'), '저장된 반납 메모');
+  assert(rows.includes('📝 반납 메모: '), '표에 메모 표시');
+  assert(appJs.includes("if (action === 'alloc-return-note')"), '버튼 클릭');
+  assert(appJs.includes("openReturnModal(id, '반납 메모', a || null, { mode: 'edit' })"), '수정 모달');
+  assert(appCss.includes('table.grid td.name .return-memo'), '메모 줄 색');
+});
+
+const rmMemoChunk = appJs.slice(appJs.indexOf('/** 배정 메모에서 마지막으로'), appJs.indexOf('async function openNotes'));
+const rmMemoFx = new Function(rmMemoChunk + '; return { lastReturnMemo };')();
+test('배정 메모에서 마지막 반납 메모만 골라냄', () => {
+  assertEqual(rmMemoFx.lastReturnMemo('2026-11-30 연장 → 2026-12-07 | 2026-12-08 반납: 주사위 1개 분실'), '주사위 1개 분실');
+  assertEqual(rmMemoFx.lastReturnMemo('내 보유분'), '');
+  assertEqual(rmMemoFx.lastReturnMemo(''), '');
+  assertEqual(rmMemoFx.lastReturnMemo('2026-12-08 반납: 이상 없음'), '이상 없음');
+});
+
+/* 서버 — 내 대여 관리에서 반납 완료 + 메모 */
+const rmGame = await call(gamesApi, 'POST', { token: tokens[3], body: { name: '테스트 반납메모', category: '전략', qty: 2 } });
+const rmGameId = rmGame.data.game.id;
+const rmNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: rmGameId, qty: 1, useDate: TODAY } });
+const rmAlloc = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(rmNeed.data.need.id) }, body: { picks: [{ memberId: 3, qty: 1 }] }
+});
+const rmAllocId = rmAlloc.data.need.allocations.find(a => !a.isSelf).id;
+const rmPath = '/api/games?q=' + encodeURIComponent('테스트 반납메모');
+
+const rmReturn = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(rmAllocId) },
+  body: { action: 'status', state: 'returned', memo: '주사위 1개 분실' }
+});
+const rmRow1 = await sqlOne('SELECT state, memo, returned_at, updated_at FROM allocations WHERE id = ?', [rmAllocId]);
+const rmGames1 = await call(gamesApi, 'GET', { token: tokens[1], path: rmPath });
+test('반납 완료 선택 + 반납 메모 → 배정 메모·원소유자 특이사항에 함께 기록', () => {
+  assertEqual(rmReturn.status, 200);
+  assertEqual(rmReturn.data.allocation.state, 'returned');
+  assertEqual(rmRow1.returned_at, TODAY);
+  assert(rmRow1.memo.includes('반납: 주사위 1개 분실'), '배정 메모: ' + rmRow1.memo);
+  assert(rmReturn.data.note && rmReturn.data.note.note === '주사위 1개 분실', '특이사항');
+  assertEqual(rmReturn.data.note.status, 'open');
+  const item = rmGames1.data.games.find(g => g.id === rmGameId);
+  assert((item.notes || []).some(n => n.note === '주사위 1개 분실' && n.memberName === '이민아'), '전체 보유 게임 현황 ⚠ 메모');
+  assertEqual(item.available[3], 2, '가용 수량 원복');
+});
+const rmHist = await call(historyApi, 'GET', {
+  token: tokens[1], path: '/api/history?year=' + TODAY.slice(0, 4) + '&month=' + Number(TODAY.slice(5, 7))
+});
+test('반납 메모를 남긴 건도 이력에 남음', () => {
+  const e = (rmHist.data.entries || []).find(x => x.gameName === '테스트 반납메모');
+  assert(e && e.origin === 'site', '이력 항목');
+});
+
+/* 반납 완료 행 — 반납 메모 수정 */
+const rmEdit = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(rmAllocId) }, body: { action: 'return-note', memo: '카드 2장 파손' }
+});
+const rmRow2 = await sqlOne('SELECT state, memo, updated_at FROM allocations WHERE id = ?', [rmAllocId]);
+const rmGames2 = await call(gamesApi, 'GET', { token: tokens[1], path: rmPath });
+test('반납 메모 수정 — 배정 메모의 반납 줄을 바꾸고 특이사항도 갱신', () => {
+  assertEqual(rmEdit.status, 200);
+  assertEqual(rmEdit.data.allocation.state, 'returned', '상태는 반납 완료 그대로');
+  assert(rmRow2.memo.includes('반납: 카드 2장 파손'), '새 메모: ' + rmRow2.memo);
+  assert(!rmRow2.memo.includes('주사위 1개 분실'), '이전 반납 메모는 교체');
+  assertEqual(rmRow2.updated_at, rmRow1.updated_at, '메모만 고치면 상태 변경 시각은 그대로');
+  assertEqual(rmEdit.data.note.note, '카드 2장 파손');
+  const item = rmGames2.data.games.find(g => g.id === rmGameId);
+  assert((item.notes || []).some(n => n.note === '카드 2장 파손'), '특이사항 갱신');
+  assert(!(item.notes || []).some(n => n.note === '주사위 1개 분실'), '이전 특이사항 없음');
+});
+const rmNormal = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(rmAllocId) }, body: { action: 'return-note', memo: '이상 없음' }
+});
+const rmGames3 = await call(gamesApi, 'GET', { token: tokens[1], path: rmPath });
+test('반납 메모를 이상 없음으로 고치면 특이사항은 해결됨', () => {
+  assertEqual(rmNormal.status, 200);
+  assertEqual(rmNormal.data.note.status, 'resolved');
+  const item = rmGames3.data.games.find(g => g.id === rmGameId);
+  assertEqual((item.notes || []).length, 0, '주의 메모 목록에서 빠짐');
+});
+
+const rmEmpty = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(rmAllocId) }, body: { action: 'return-note', memo: '   ' }
+});
+test('반납 메모 수정 — 빈 내용은 400', () => assertEqual(rmEmpty.status, 400));
+
+/* 대여 중인 건은 반납 메모 수정 불가 · 메모 없이 반납 완료도 그대로 동작 */
+const rmGame2 = await call(gamesApi, 'POST', { token: tokens[3], body: { name: '테스트 반납메모2', qty: 1 } });
+const rmNeed2 = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: rmGame2.data.game.id, qty: 1, useDate: TODAY } });
+const rmAlloc2 = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(rmNeed2.data.need.id) }, body: { picks: [{ memberId: 3, qty: 1 }] }
+});
+const rmAlloc2Id = rmAlloc2.data.need.allocations.find(a => !a.isSelf).id;
+const rmTooEarly = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(rmAlloc2Id) }, body: { action: 'return-note', memo: '미리 적기' }
+});
+test('아직 반납 전인 건에는 반납 메모 수정 불가(409)', () => assertEqual(rmTooEarly.status, 409));
+
+const rmNoMemo = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(rmAlloc2Id) }, body: { action: 'status', state: 'returned' }
+});
+const rmRow3 = await sqlOne('SELECT memo FROM allocations WHERE id = ?', [rmAlloc2Id]);
+test('메모를 비워두고 반납 완료 — 그대로 완료', () => {
+  assertEqual(rmNoMemo.status, 200);
+  assertEqual(rmNoMemo.data.allocation.state, 'returned');
+  assertEqual(rmNoMemo.data.note, null, '특이사항 없음');
+  assert(!String(rmRow3.memo || '').includes('반납:'), '빈 반납 메모 줄 없음');
+});
+const rmFirstNote = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(rmAlloc2Id) }, body: { action: 'return-note', memo: '부속품 확인 필요' }
+});
+const rmRow4 = await sqlOne('SELECT memo FROM allocations WHERE id = ?', [rmAlloc2Id]);
+test('반납 메모 없이 끝낸 건에도 나중에 반납 메모 추가', () => {
+  assertEqual(rmFirstNote.status, 200);
+  assert(String(rmRow4.memo || '').includes('반납: 부속품 확인 필요'), '배정 메모: ' + rmRow4.memo);
+  assertEqual(rmFirstNote.data.note.note, '부속품 확인 필요');
+});
+
+/* 캐시 무력화 */
+test('캐시 무력화 — app.css/app.js ?v=20261130_4', () => {
+  assert(indexHtml.includes('app.css?v=20261130_4'), 'css 버전');
+  assert(indexHtml.includes('app.js?v=20261130_4'), 'js 버전');
 });
 
 /* ---------------- 결과 ---------------- */

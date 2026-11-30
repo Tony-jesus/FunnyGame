@@ -11,7 +11,7 @@ const state = {
   members: [],
   stats: null,
   categories: [],
-  tab: 'needs',
+  tab: 'holds',
   games: { items: [], total: 0, offset: 0, limit: 40, q: '', category: '전체', kind: 'all', mine: false, addedOnly: false, date: '' },
   needs: [],
   needsView: 'mine',
@@ -186,6 +186,8 @@ function showLogin() {
   $('#appView').classList.add('hidden');
   const input = $('#codeInput');
   if (input) { input.value = ''; input.focus(); }
+  const err = $('#loginError');
+  if (err) err.textContent = '';
 }
 function showMemberSelect() {
   $('#loginView').classList.add('hidden');
@@ -243,8 +245,13 @@ async function boot() {
 function logout(silent) {
   state.token = '';
   state.me = null;
+  state.members = [];
+  state.games.items = []; state.needs = []; state.week = null; state.history.data = null; state.rentals = [];
   localStorage.removeItem('fg.token');
-  if (!silent) toast('입장 화면으로 돌아왔습니다.');
+  closeMeMenu();
+  closeModal();
+  if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  if (!silent) toast('로그아웃했습니다. 입장 화면으로 돌아왔습니다.');
   showLogin();
 }
 
@@ -253,26 +260,43 @@ const TAB_TITLES = {
   holds: ['전체 보유 게임 현황 (추가 가능)', '멤버별 보유 수량과 실시간 가용 수량을 한눈에 보고, 새 게임·수량도 바로 추가합니다.'],
   needs: ['필요 신청 · 매칭', '필요한 게임과 수량을 올리면 내 보유분부터 차감하고, 부족한 만큼 다른 사람에게 받습니다.'],
   week: ['이번 주 대여 및 반납', '이번 주에 대여해 줄 게임과 대여받을 게임, 반납할 게임을 모아 봅니다.'],
-  rentals: ['대여 관리', '받은 게임·빌려준 게임의 상태를 바꾸고 기간을 연장합니다.'],
+  rentals: ['내 대여 관리', '받은 게임·빌려준 게임의 상태를 바꾸고 기간을 연장합니다.'],
   history: ['사용 이력', '연·월·주별로 누가 어떤 게임을 썼는지 봅니다.'],
   settings: ['설정', '입장 코드와 멤버 정보를 관리합니다.']
 };
 
 function setTab(tab) {
+  // #needs 로 들어오면 전체 보유 현황 안의 '필요 신청 · 매칭' 보기로 연다.
+  let sub = '';
+  if (tab === 'needs') { sub = 'needs'; tab = 'holds'; }
   if (!TAB_TITLES[tab]) tab = 'holds';
   state.tab = tab;
-  if (tab !== 'holds') state.holdsView = 'table';
+  state.holdsView = (tab === 'holds' && sub === 'needs') ? 'needs' : 'table';
   closeMeMenu();
-  if (window.location.hash !== '#' + tab) window.history.replaceState(null, '', '#' + tab);
+  const hash = (tab === 'holds' && state.holdsView === 'needs') ? '#needs' : '#' + tab;
+  if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
   render();
   loadTabData(tab);
 }
 
+/** 보유 현황 안의 하위 보기(표 · 전체 멤버 현황 · 필요 신청)로 이동 */
+function showHoldsView(view) {
+  state.tab = 'holds';
+  state.holdsView = view;
+  closeMeMenu();
+  const hash = view === 'needs' ? '#needs' : '#holds';
+  if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
+  render();
+  if (view === 'board') loadBoard();
+  else if (view === 'needs') loadNeeds();
+  else loadGames();
+}
+
 function loadTabData(tab) {
   if (!state.me) return;
-  if (tab === 'holds' && state.holdsView === 'board') loadBoard();
+  if (tab === 'holds' && state.holdsView === 'needs') loadNeeds();
+  else if (tab === 'holds' && state.holdsView === 'board') loadBoard();
   else if (tab === 'holds' && !state.games.items.length) loadGames();
-  if (tab === 'needs') loadNeeds();
   if (tab === 'week') loadWeek(state.weekDate);
   if (tab === 'rentals') loadRentals();
   if (tab === 'history') loadHistory(state.history.year, state.history.month);
@@ -284,7 +308,6 @@ function render() {
   $$('#tabbar .tab').forEach(t => t.classList.toggle('active', t.dataset.tab === state.tab));
   const main = $('#main');
   if (state.tab === 'holds') return renderHolds(main);
-  if (state.tab === 'needs') return renderNeeds(main);
   if (state.tab === 'week') return renderWeek(main);
   if (state.tab === 'rentals') return renderRentals(main);
   if (state.tab === 'history') return renderHistory(main);
@@ -302,6 +325,7 @@ function pageHead(tab, right) {
    ===================================================================== */
 function renderHolds(main) {
   if (state.holdsView === 'board') return renderHoldsBoard(main);
+  if (state.holdsView === 'needs') return renderHoldsNeeds(main);
   const g = state.games;
   main.innerHTML = pageHead('holds', holdActions()) +
     '<div class="hero-search"><div class="searchbar">' +
@@ -332,14 +356,28 @@ function renderHolds(main) {
   bindHoldsInputs();
 }
 
-/** 보유 현황 오른쪽 위 액션 — 내 신청 · 전체 멤버 신청 현황(보유 표 보기) · + 게임 추가 */
+/** 보유 현황 오른쪽 위 액션 — 필요 신청 · 매칭 · 전체 멤버 신청 현황(보유 표 보기) · + 게임 추가 */
 function holdActions() {
   const board = state.holdsView === 'board';
-  return '<button class="btn" data-action="holds-needs">내 신청</button>' +
+  return '<button class="btn filled" data-action="holds-needs">필요 신청 · 매칭</button>' +
     (board
-      ? '<button class="btn tonal" data-action="holds-table">보유 게임 표 보기</button>'
+      ? '<button class="btn tonal" data-action="holds-table">← 보유 게임 표 보기</button>'
       : '<button class="btn" data-action="holds-board">👥 전체 멤버 신청 현황</button>') +
     '<button class="btn" data-action="add-game">＋ 게임 추가</button>';
+}
+
+/** 전체 보유 현황 안에서 필요 신청 · 매칭(새 필요 신청 + 내 신청 현황) 보기 */
+function renderHoldsNeeds(main) {
+  main.innerHTML =
+    '<div class="page-head"><div><h1 class="page-title">📝 ' + esc(TAB_TITLES.needs[0]) + '</h1>' +
+      '<p class="page-sub">' + esc(TAB_TITLES.needs[1]) + '</p></div>' +
+      '<div class="toolbar-right">' +
+        '<button class="btn tonal" data-action="holds-table">← 보유 게임 표 보기</button>' +
+        '<button class="btn" data-action="holds-board">👥 전체 멤버 신청 현황</button>' +
+      '</div></div>' +
+    needsMineHtml();
+  bindNeedForm();
+  loadNeeds();
 }
 
 /** 전체 보유 현황 안에서 전체 멤버 신청·매칭 현황 보기 */
@@ -402,6 +440,7 @@ function gamesRows() {
         addedLine +
         whereaboutsHtml(item) +
         selfClaimHtml(item) +
+        otherClaimHtml(item) +
         '<span class="cat">' + esc(cat) + '</span></td>' +
       cells +
       '<td><span class="qty">' + item.totalQty + '</span></td>' +
@@ -438,9 +477,18 @@ function whereaboutsHtml(item) {
 
 /** 내가 내 보유분을 쓰는 건은 이동이 아니라서 따로 한 줄로만 표시 */
 function selfClaimHtml(item) {
-  const mine = (item.claims || []).filter(c => c.isSelf);
+  const meId = state.me ? state.me.id : 0;
+  const mine = (item.claims || []).filter(c => c.isSelf && c.memberId === meId);
   if (!mine.length) return '';
   return '<span class="claim-line">내 사용: ' + claimText(mine) + '</span>';
+}
+
+/** 다른 사람이 그 날짜에 먼저 잡아 둔 건(내 보유분 사용 포함)은 선점으로 표시 */
+function otherClaimHtml(item) {
+  const meId = state.me ? state.me.id : 0;
+  const others = (item.claims || []).filter(c => c.memberId !== meId && c.isSelf);
+  if (!others.length) return '';
+  return '<span class="claim-line muted">선점: ' + claimText(others) + '</span>';
 }
 
 function gamesPager() {
@@ -624,12 +672,6 @@ function openEditHold(gameId) {
 /* =====================================================================
    필요 신청 · 매칭
    ===================================================================== */
-function renderNeeds(main) {
-  state.needsView = 'mine';
-  main.innerHTML = pageHead('needs') + needsMineHtml();
-  bindNeedForm();
-}
-
 function needsMineHtml() {
   return '<div class="grid-2">' +
       '<div class="card">' +
@@ -651,7 +693,6 @@ function needsMineHtml() {
       '<div class="card">' +
         '<div class="card-head"><h3>내 신청 현황</h3><span class="acts">' +
           '<button class="btn small text" data-action="refresh-needs">새로고침</button>' +
-          '<button class="btn small tonal" data-action="holds-board">👥 전체 멤버 신청 현황</button>' +
         '</span></div>' +
         '<div id="needList" class="need-list">' + needListHtml() + '</div>' +
       '</div>' +
@@ -867,6 +908,7 @@ function needListHtml() {
           (n.status !== 'cancelled'
             ? '<button class="btn xs text danger" data-action="cancel-need" data-id="' + n.id + '">신청 취소</button>'
             : '<button class="btn xs filled" data-action="re-need" data-id="' + n.id + '" data-name="' + esc(n.gameName) + '">↻ 다시 신청</button>') +
+          '<button class="btn xs text danger" data-action="delete-need" data-id="' + n.id + '" data-name="' + esc(n.gameName) + '" data-qty="' + n.qty + '" data-date="' + esc(n.useDate) + '">삭제</button>' +
         '</span>' +
       '</div></div>';
   }).join('');
@@ -990,7 +1032,7 @@ async function loadNeeds() {
     state.needs = data.needs || [];
     const box = $('#needList');
     if (box) box.innerHTML = needListHtml();
-    if (state.tab === 'needs') {
+    if (state.tab === 'holds' && state.holdsView === 'needs') {
       const cnt = state.needs.filter(n => n.status === 'open').length;
       const head = $('.page-sub');
       if (head) head.textContent = TAB_TITLES.needs[1] + (cnt ? ' · 부족한 신청 ' + cnt + '건' : '');
@@ -1241,7 +1283,7 @@ async function loadWeek(date) {
 }
 
 /* =====================================================================
-   대여 관리
+   내 대여 관리
    ===================================================================== */
 function renderRentals(main) {
   const scope = state.rentalScope;
@@ -1262,6 +1304,9 @@ function rentalsRows(items) {
     const acts = [];
     if (a.relation !== 'self' && a.state === 'reserved') {
       acts.push('<button class="btn xs tonal" data-action="alloc-activate" data-id="' + a.id + '">받았어요</button>');
+      if (a.relation === 'borrowed') {
+        acts.push('<button class="btn xs tonal" data-action="alloc-return" data-id="' + a.id + '" data-label="반납했어요">반납했어요</button>');
+      }
       acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
       acts.push('<button class="btn xs text danger" data-action="alloc-cancel" data-id="' + a.id + '">취소</button>');
     } else if (a.relation === 'borrowed' && a.state === 'active') {
@@ -1326,9 +1371,10 @@ function renderHistory(main) {
   if (d.month) {
     const weeks = (d.weeks || []).map(w => {
       const chips = (w.items || []).map(it =>
-        '<span class="hchip">' +
+        '<span class="hchip ' + (it.origin === 'site' ? 'site' : 'sheet') + '" title="' + (it.origin === 'site' ? 'FunnyGame 사이트 기록' : '시트 기존 기록') + '">' +
           '<b>' + fmtShort(it.date) + '</b> ' + esc(memberName(it.memberId)) + ' · ' + esc(it.gameName) +
           (it.source === 'rental' && it.ownerName ? ' <span class="own">' + esc(it.ownerName) + ' 님 소유</span>' : '') +
+          (it.origin === 'site' ? ' <span class="origin-dot">사이트</span>' : '') +
         '</span>'
       ).join('');
       return '<div class="wgroup"><div class="who">' + fmtShort(w.weekStart) + ' ~ ' + fmtShort(w.weekEnd) + '</div>' +
@@ -1346,11 +1392,14 @@ function renderHistory(main) {
         '<td><span class="who">' + avatar(e.memberId) + ' ' + esc(memberName(e.memberId)) + '</span></td>' +
         '<td>' + esc(e.gameName) + '</td>' +
         '<td>' + ownerCell + '</td>' +
-        '<td>' + (e.source === 'rental' ? badge('rental', '대여') : (e.source === 'self' ? badge('info', '본인 사용') : badge('sheet', '시트'))) + '</td></tr>';
+        '<td>' + (e.source === 'rental' ? badge('rental', '대여') : (e.source === 'self' ? badge('info', '본인 사용') : badge('sheet', '시트'))) +
+          (e.origin === 'site' ? ' <span class="site-mark">사이트</span>' : '') + '</td></tr>';
     }).join('');
     const top = (d.topGames || []).map(g => '<span class="tag">' + esc(g.gameName) + '<b>' + g.count + '</b></span>').join('');
     monthSection = '<div class="grid-2" style="margin-top:16px">' +
-      '<div class="card"><div class="card-head"><h3>' + d.month + '월 주별 사용</h3></div>' + (weeks || '<div class="empty">기록이 없습니다.</div>') + '</div>' +
+      '<div class="card"><div class="card-head"><h3>' + d.month + '월 주별 사용</h3>' +
+        '<span class="legend hchip-legend"><span><i class="sw sheet"></i>시트 기존 기록</span><span><i class="sw site"></i>FunnyGame 사이트 기록</span></span></div>' +
+        (weeks || '<div class="empty">기록이 없습니다.</div>') + '</div>' +
       '<div class="card"><div class="card-head"><h3>많이 쓴 게임</h3></div><div class="tag-list">' + (top || '<span class="muted small">기록이 없습니다.</span>') + '</div></div>' +
       '</div>' +
       '<div class="card" style="margin-top:16px"><div class="card-head"><h3>' + d.month + '월 기록</h3><span class="small muted">' + (d.entries || []).length + '건</span></div>' +
@@ -1557,20 +1606,15 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'holds-needs') {
     state.needsView = 'mine';
-    setTab('needs');
+    showHoldsView('needs');
     return;
   }
   if (action === 'holds-board') {
-    if (state.tab !== 'holds') setTab('holds');
-    state.holdsView = 'board';
-    render();
-    loadBoard();
+    showHoldsView('board');
     return;
   }
   if (action === 'holds-table') {
-    state.holdsView = 'table';
-    render();
-    loadGames();
+    showHoldsView('table');
     return;
   }
   if (action === 'board-refresh') { loadBoard(); return; }
@@ -1711,6 +1755,15 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
+  if (action === 'delete-need') {
+    // 확인창 없이 바로 삭제 — 신청과 배정이 DB·화면에서 즉시 사라집니다.
+    try {
+      await api('needs/' + el.dataset.id + '?purge=1', { method: 'DELETE' });
+      toast('삭제했습니다.', 'success');
+      reloadNeedsViews(); loadGames(); loadRentals();
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
   if (action === 'cancel-need') {
     if (!confirm('이 신청을 취소할까요? 받기로 한 배정도 함께 취소됩니다.')) return;
     try {
@@ -1732,7 +1785,7 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'alloc-return') {
-    openReturnModal(Number(el.dataset.id));
+    openReturnModal(Number(el.dataset.id), el.dataset.label || '반납 완료');
     return;
   }
   if (action === 'week-activate') {
@@ -2095,5 +2148,5 @@ window.addEventListener('hashchange', () => {
   if (TAB_TITLES[tab] && tab !== state.tab) setTab(tab);
 });
 
-setTab(window.location.hash.replace('#', '') || 'needs');
+setTab(window.location.hash.replace('#', '') || 'holds');
 boot();

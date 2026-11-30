@@ -58,11 +58,10 @@
         <span class="brand-sub">보드게임 셰어</span>
       </div>
       <nav id="tabbar" class="tabbar" aria-label="메뉴">
-        <button class="tab" data-action="tab" data-tab="needs"><span class="lbl-long">필요 신청 · 매칭</span><span class="lbl-short">매칭</span></button>
+        <button class="tab" data-action="tab" data-tab="holds"><span class="lbl-long">필요 신청 · 매칭</span><span class="lbl-short">필요 신청</span></button>
         <button class="tab" data-action="tab" data-tab="week"><span class="lbl-long">이번 주 대여·반납</span><span class="lbl-short">대여·반납</span></button>
-        <button class="tab" data-action="tab" data-tab="rentals"><span class="lbl-long">대여 관리</span><span class="lbl-short">대여</span></button>
+        <button class="tab" data-action="tab" data-tab="rentals"><span class="lbl-long">내 대여 관리</span><span class="lbl-short">내 대여</span></button>
         <button class="tab" data-action="tab" data-tab="history"><span class="lbl-long">이력</span><span class="lbl-short">이력</span></button>
-        <button class="tab" data-action="tab" data-tab="holds"><span class="lbl-long">전체 보유 현황</span><span class="lbl-short">보유 현황</span></button>
         <button class="tab" data-action="tab" data-tab="settings"><span class="lbl-long">설정</span><span class="lbl-short">설정</span></button>
       </nav>
       <div class="topbar-right">
@@ -78,6 +77,9 @@
           <button class="menu-item" data-action="tab" data-tab="settings">⚙️ 설정 · 입장 코드</button>
           <button class="menu-item" data-action="logout">↩︎ 입장 화면으로</button>
         </div>
+        <button id="logoutButton" class="logout-btn" data-action="logout" title="로그아웃하고 입장 화면으로" aria-label="로그아웃">
+          <span class="lbl-long">🚪 로그아웃</span><span class="lbl-short">나가기</span>
+        </button>
       </div>
     </div>
   </header>

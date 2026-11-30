@@ -135,6 +135,8 @@ a { color: var(--blue); text-decoration: none; }
 .topbar-right { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
 .me-button { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px 0 6px; border: 1px solid var(--line); border-radius: var(--r-pill); background: #fff; cursor: pointer; }
 .me-button:hover { background: #f8f9fa; }
+.logout-btn { display: inline-flex; align-items: center; gap: 4px; height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: var(--r-pill); background: #fff; color: #5f6368; font-family: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.logout-btn:hover { background: #fce8e6; border-color: #f5c6c2; color: var(--red); }
 .me-name { font-weight: 500; font-size: 13.5px; }
 .chev { width: 18px; height: 18px; fill: var(--muted); }
 .me-menu {
@@ -382,6 +384,7 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
   .topbar-inner { height: 56px; }
   .me-name { display: none; }
   .me-button { padding: 0 6px; border: 0; }
+  .logout-btn { height: 36px; padding: 0 8px; font-size: 13px; }
   .grid-2, .grid-3, .week-grid, .form-2, .form-3 { grid-template-columns: 1fr; }
   .matrix { grid-template-columns: repeat(4, 1fr); }
   .member-card { width: calc(50% - 8px); }
@@ -579,6 +582,16 @@ td.name .claim-line { font-weight: 400; }
 }
 .hchip b { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
 .hchip .own { color: var(--blue); }
+/* 시트 기존 기록 = 중립 흰색, FunnyGame 사이트 기록 = 파란색 */
+.hchip.sheet { background: #fff; border-color: var(--line-soft); color: var(--ink-2); }
+.hchip.site { background: #e8f0fe; border-color: #c6dafc; color: #1a73e8; }
+.hchip.site b { color: #1a73e8; }
+.hchip .origin-dot { font-size: 10px; font-weight: 600; color: #1a73e8; background: #fff; border-radius: 6px; padding: 0 4px; }
+.hchip-legend { margin: 0; }
+.hchip-legend .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; border: 1px solid var(--line-soft); }
+.hchip-legend .sw.sheet { background: #fff; }
+.hchip-legend .sw.site { background: #e8f0fe; border-color: #c6dafc; }
+.site-mark { font-size: 10.5px; font-weight: 600; color: #1a73e8; background: #e8f0fe; border-radius: 6px; padding: 1px 6px; }
 @media (max-width: 760px) {
   .week-detail { padding-left: 0; max-height: 220px; }
 }

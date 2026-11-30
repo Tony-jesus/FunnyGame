@@ -25,12 +25,12 @@ export async function onRequestGet(context) {
   const from = year + '-01-01';
   const to = (year + 1) + '-01-01';
   const rows = await db.prepare(
-    `SELECT d, member_id, game_name, source, owner_name, requester_name FROM (
-        SELECT used_on AS d, member_id, game_name, source,
+    `SELECT origin, d, member_id, game_name, source, owner_name, requester_name FROM (
+        SELECT 'sheet' AS origin, used_on AS d, member_id, game_name, source,
                NULL AS owner_name, NULL AS requester_name
           FROM usage_log WHERE used_on >= ? AND used_on < ?
         UNION ALL
-        SELECT n.use_date AS d, n.member_id, g.name AS game_name,
+        SELECT 'site' AS origin, n.use_date AS d, n.member_id, g.name AS game_name,
                CASE WHEN a.provider_member_id = n.member_id THEN 'self' ELSE 'rental' END AS source,
                pm.name AS owner_name, rm.name AS requester_name
           FROM allocations a
@@ -92,19 +92,22 @@ export async function onRequestGet(context) {
           memberId: r.member_id,
           gameName: r.game_name,
           source: r.source,
+          origin: r.origin,
           ownerName: r.owner_name || null,
           requesterName: r.requester_name || null
         });
       }
     }
-    weeks = Array.from(weekMap.values()).sort((a, b) => (a.weekStart < b.weekStart ? -1 : 1));
-    for (const w of weeks) w.items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.memberId - b.memberId));
+    // 최신 주가 맨 위, 각 주 안의 내역도 최신 날짜 순
+    weeks = Array.from(weekMap.values()).sort((a, b) => (a.weekStart < b.weekStart ? 1 : -1));
+    for (const w of weeks) w.items.sort((a, b) => (a.date === b.date ? b.memberId - a.memberId : (a.date < b.date ? 1 : -1)));
 
     entries = monthList.slice(0, 400).map(r => ({
       date: r.d,
       memberId: r.member_id,
       gameName: r.game_name,
       source: r.source,
+      origin: r.origin,
       ownerName: r.owner_name || null,
       requesterName: r.requester_name || null
     }));

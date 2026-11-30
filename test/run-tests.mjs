@@ -373,6 +373,55 @@ test('반납 완료 → 상태 returned · 반납일 기록', () => {
   assertEqual(ret.data.allocation.state, 'returned');
   assertEqual(ret.data.allocation.returned_at, TODAY);
 });
+const earlyGame = await call(gamesApi, 'POST', { token: tokens[2], body: { name: '테스트 조기반납', qty: 2 } });
+const earlyNeed = await call(needsApi, 'POST', { token: tokens[4], body: { gameId: earlyGame.data.game.id, qty: 1, useDate: TODAY } });
+const earlyAllocRes = await call(allocateApi, 'POST', {
+  token: tokens[4], params: { id: String(earlyNeed.data.need.id) }, body: { picks: [{ memberId: 2, qty: 1 }] }
+});
+const earlyRowBefore = await sqlOne('SELECT id, state FROM allocations WHERE need_id = ?', [earlyNeed.data.need.id]);
+test('대여 요청(reserved) 상태 배정 준비', () => {
+  assertEqual(earlyAllocRes.status, 200);
+  assertEqual(earlyRowBefore.state, 'reserved');
+});
+const earlyReturn = await call(allocationApi, 'PATCH', {
+  token: tokens[4], params: { id: String(earlyRowBefore.id) }, body: { action: 'return', memo: '바로 반납' }
+});
+test('대여 요청 상태에서도 반납했어요 → returned', () => {
+  assertEqual(earlyReturn.status, 200);
+  assertEqual(earlyReturn.data.allocation.state, 'returned');
+  assertEqual(earlyReturn.data.allocation.returned_at, TODAY);
+  assert(earlyReturn.data.allocation.memo && earlyReturn.data.allocation.memo.includes('바로 반납'), '반납 메모');
+});
+const earlyGameAfter = await call(gamesApi, 'GET', {
+  token: tokens[4], path: '/api/games?q=' + encodeURIComponent('테스트 조기반납')
+});
+test('대여 요청 반납 — 가용 수량 즉시 복구', () => {
+  const g = earlyGameAfter.data.games.find(x => x.id === earlyGame.data.game.id);
+  assertEqual(g.available[2], 2, '2번(윤정연) 가용 복구');
+});
+
+// 대여 중(active) 상태의 신청도 본인이면 바로 삭제 — 배정도 함께 사라진다
+const liveNeed = await call(needsApi, 'POST', { token: tokens[4], body: { gameId: earlyGame.data.game.id, qty: 1, useDate: TODAY } });
+const liveAllocRes = await call(allocateApi, 'POST', {
+  token: tokens[4], params: { id: String(liveNeed.data.need.id) }, body: { picks: [{ memberId: 2, qty: 1 }] }
+});
+const liveRow = await sqlOne('SELECT id FROM allocations WHERE need_id = ?', [liveNeed.data.need.id]);
+await call(allocationApi, 'PATCH', { token: tokens[4], params: { id: String(liveRow.id) }, body: { action: 'activate' } });
+const liveBefore = await call(gamesApi, 'GET', { token: tokens[4], path: '/api/games?q=' + encodeURIComponent('테스트 조기반납') });
+const liveDel = await call(needApi, 'DELETE', {
+  token: tokens[4], params: { id: String(liveNeed.data.need.id) }, path: '/api/needs/' + liveNeed.data.need.id + '?purge=1'
+});
+const liveLeft = await sql('SELECT id FROM allocations WHERE need_id = ?', [liveNeed.data.need.id]);
+const liveAfter = await call(gamesApi, 'GET', { token: tokens[4], path: '/api/games?q=' + encodeURIComponent('테스트 조기반납') });
+test('대여 중(active) 신청도 즉시 삭제 — 배정 0건·가용 복구', () => {
+  assertEqual(liveAllocRes.status, 200);
+  assertEqual(liveBefore.data.games.find(x => x.id === earlyGame.data.game.id).available[2], 1, '대여 중이라 가용 1');
+  assertEqual(liveDel.status, 200);
+  assertEqual(liveDel.data.deleted, liveNeed.data.need.id);
+  assertEqual(liveLeft.length, 0, 'allocations 없음');
+  assertEqual(liveAfter.data.games.find(x => x.id === earlyGame.data.game.id).available[2], 2, '가용 복구');
+});
+
 const afterReturn = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('개구리 뒤집기') });
 test('반납 즉시 가용 수량 복구 (2번 3 → 4)', () => {
   const g = afterReturn.data.games.find(x => x.name === '개구리 뒤집기');
@@ -514,6 +563,14 @@ test('2026년 3월 — 시트 기록 + 월/주 집계', () => {
   assert(hit, '2026-03-04 서펜티나 기록');
   assertEqual(hist2026.data.months[2].total > 0, true);
 });
+test('주별 사용 — 최신 주가 맨 위, 주 안 내역도 최신 날짜 순', () => {
+  const starts = hist2026.data.weeks.map(w => w.weekStart);
+  assertDeep(starts, [...starts].sort().reverse(), '주 내림차순');
+  for (const w of hist2026.data.weeks) {
+    const dates = w.items.map(i => i.date);
+    assertDeep(dates, [...dates].sort().reverse(), w.weekStart + '~' + w.weekEnd + ' 내역 내림차순');
+  }
+});
 const hist2025 = await call(historyApi, 'GET', { token: tokens[1], path: '/api/history?year=2025' });
 test('2025년 기록 · 사용 연도 목록', () => {
   assert(hist2025.data.years.includes(2025) && hist2025.data.years.includes(2026), '연도 목록');
@@ -526,6 +583,18 @@ test('새 대여 기록이 이력에 대여(rental)로 표시', () => {
   assert(rental, '대여 기록');
   assert(rental.ownerName, '원소유자 표시');
   assert(rental.requesterName, '받는 사람 표시');
+});
+test('이력 출처 — 시트 기존 기록(sheet) vs 사이트 취합(site)', () => {
+  const sheetEntry = hist2026.data.entries.find(e => e.date === '2026-03-04' && e.gameName === '서펜티나');
+  assert(sheetEntry, '시트 기록');
+  assertEqual(sheetEntry.origin, 'sheet');
+  const siteEntry = histRental.data.entries.find(e => e.origin === 'site');
+  assert(siteEntry, '사이트 기록');
+  assert(['rental', 'self'].includes(siteEntry.source), '사이트 기록 출처');
+  const sheetWeek = hist2026.data.weeks.flatMap(w => w.items);
+  assert(sheetWeek.every(i => i.origin === 'sheet'), '3월 주별 내역은 모두 시트');
+  const siteWeek = histRental.data.weeks.flatMap(w => w.items);
+  assert(siteWeek.some(i => i.origin === 'site'), '새 대여 주별 내역에 사이트 기록');
 });
 test('주별 상세 — 그 주에 쓴 게임명과 대여 소유자', () => {
   const week = histRental.data.weeks.find(w => USE_W >= w.weekStart && USE_W <= w.weekEnd);
@@ -597,6 +666,33 @@ test('취소 상태가 DB에 반영', () => {
 });
 const g5 = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('가문의왕관') });
 test('취소 후 가용 수량 1로 복구', () => assertEqual(g5.data.games[0].available[1], 1));
+
+/* 신청 삭제(purge) — DB에서 완전히 사라짐 */
+const purgeNeed = await call(needsApi, 'POST', { token: tokens[2], body: { gameId: 5, qty: 1, useDate: TODAY } });
+const purgeId = purgeNeed.data.need.id;
+const purgeOther = await call(needApi, 'DELETE', {
+  token: tokens[1], params: { id: String(purgeId) }, path: '/api/needs/' + purgeId + '?purge=1'
+});
+test('남의 신청 삭제는 403', () => assertEqual(purgeOther.status, 403));
+const purgeMine = await call(needApi, 'DELETE', {
+  token: tokens[2], params: { id: String(purgeId) }, path: '/api/needs/' + purgeId + '?purge=1'
+});
+const purgeNeedRow = await sqlOne('SELECT id FROM needs WHERE id = ?', [purgeId]);
+const purgeAllocRows = await sql('SELECT id FROM allocations WHERE need_id = ?', [purgeId]);
+const purgeMineList = await call(needsApi, 'GET', { token: tokens[2], path: '/api/needs?scope=mine&status=all' });
+test('내 신청 삭제 — needs·allocations 함께 제거', () => {
+  assertEqual(purgeMine.status, 200);
+  assertEqual(purgeMine.data.deleted, purgeId);
+  assertEqual(purgeNeedRow, null, 'needs 행 없음');
+  assertEqual(purgeAllocRows.length, 0, 'allocations 행 없음');
+});
+test('삭제한 신청은 내 신청 목록·DB에서 사라짐', () => {
+  assert(!(purgeMineList.data.needs || []).some(n => n.id === purgeId), '목록에 없음');
+});
+const purgeGone = await call(needApi, 'DELETE', {
+  token: tokens[2], params: { id: String(purgeId) }, path: '/api/needs/' + purgeId + '?purge=1'
+});
+test('이미 삭제한 신청 다시 삭제는 404', () => assertEqual(purgeGone.status, 404));
 
 const switchRes = await call(switchApi, 'POST', { token: tokens[1], body: { memberId: 4 } });
 test('본인 전환 토큰', () => {
@@ -1247,16 +1343,66 @@ const indexHtml = fs.readFileSync(new URL('../public/index.html', import.meta.ur
 const creditLine = 'Produced by 정헌수 (Tony Jesus Jung) in 2026 · 7underbar@gmail.com';
 const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const appCss = fs.readFileSync(new URL('../public/app.css', import.meta.url), 'utf8');
-test('탭 순서 — 필요 신청 · 매칭이 첫 탭', () => {
+test('탭 순서 — 필요 신청 · 매칭이 첫 탭, 5개 탭', () => {
   const tabbar = indexHtml.slice(indexHtml.indexOf('id="tabbar"'), indexHtml.indexOf('</nav>'));
   const tabs = [...tabbar.matchAll(/data-tab="([a-z]+)"/g)].map(m => m[1]);
-  assertDeep(tabs, ['needs', 'week', 'rentals', 'history', 'holds', 'settings']);
-  assert(appJs.includes("tab: 'needs'"), '기본 탭은 필요 신청 · 매칭');
-  assert(appJs.includes("replace('#', '') || 'needs'"), '첫 화면 기본값');
+  assertDeep(tabs, ['holds', 'week', 'rentals', 'history', 'settings']);
+  const labels = [...tabbar.matchAll(/<span class="lbl-long">([^<]+)<\/span>/g)].map(m => m[1]);
+  assertDeep(labels, ['필요 신청 · 매칭', '이번 주 대여·반납', '내 대여 관리', '이력', '설정']);
+  const shorts = [...tabbar.matchAll(/<span class="lbl-short">([^<]+)<\/span>/g)].map(m => m[1]);
+  assertDeep(shorts, ['필요 신청', '대여·반납', '내 대여', '이력', '설정']);
+  assertEqual(tabs.length, 5, '상단 탭 5개');
+  assert(!tabbar.includes('data-tab="needs"'), '별도 필요 신청 탭 없음');
+  assert(!tabbar.includes('전체 보유 현황<'), '보유 현황은 상단 탭이 아니라 1번 탭 안');
+  assert(appJs.includes("tab: 'holds'"), '기본 탭은 1번 탭(보유 현황 표)');
+  assert(appJs.includes("replace('#', '') || 'holds'"), '첫 화면 기본값');
+});
+test('1번 탭 다시 누르면 기본 보유 표로 복귀', () => {
+  assert(appJs.includes("state.holdsView = (tab === 'holds' && sub === 'needs') ? 'needs' : 'table';"), '탭 선택 시 표로 초기화');
+  assert(appJs.includes("if (action === 'tab') { closeModal(); setTab(el.dataset.tab); return; }"), '상단 탭 = setTab');
+  assert(appJs.includes("if (state.holdsView === 'board') return renderHoldsBoard(main);"), '전체 멤버 현황은 1번 탭 안');
+});
+test('전체 보유 현황 안 필요 신청 · 매칭 연결', () => {
+  assert(appJs.includes("if (tab === 'needs') { sub = 'needs'; tab = 'holds'; }"), '#needs 해시 → 보유 현황');
+  assert(appJs.includes('function renderHoldsNeeds(main)'), '보유 현황 안 필요 신청 보기');
+  assert(appJs.includes("if (state.holdsView === 'needs') return renderHoldsNeeds(main);"), '보유 현황 하위 보기 라우팅');
+  assert(appJs.includes('data-action="holds-table">← 보유 게임 표 보기'), '표로 돌아가기 버튼');
+  assert(appJs.includes('function showHoldsView(view)'), '하위 보기 전환');
+  assert(appJs.includes("'#needs' : '#holds'"), '#needs 해시 유지');
+  assert(appJs.includes('새 필요 신청'), '새 필요 신청 카드');
+  assert(appJs.includes('내 신청 현황'), '내 신청 현황 카드');
+});
+test('보유 표 선점/내 사용 구분 — 보는 사람 기준', () => {
+  assert(appJs.includes('filter(c => c.isSelf && c.memberId === meId)'), '내 사용은 내 것만');
+  assert(appJs.includes('function otherClaimHtml(item)'), '다른 사람 선점 줄');
+  assert(appJs.includes("선점: ' + claimText(others)"), '선점 라벨');
+  assert(appJs.includes('c.memberId !== meId && c.isSelf'), '남의 본인 사용만 선점으로');
+});
+test('사용 이력 — 시트/사이트 색 구분과 범례', () => {
+  assert(appJs.includes("hchip ' + (it.origin === 'site' ? 'site' : 'sheet')"), '주별 칩 색 구분');
+  assert(appJs.includes('시트 기존 기록'), '범례 — 시트');
+  assert(appJs.includes('FunnyGame 사이트 기록'), '범례 — 사이트');
+  assert(appJs.includes('hchip-legend'), '범례 위치');
+  assert(appCss.includes('.hchip.site { background: #e8f0fe; border-color: #c6dafc; color: #1a73e8; }'), '사이트 칩 파란색');
+  assert(appCss.includes('.hchip.sheet'), '시트 칩 중립색');
+});
+test('내 대여 관리 — 대여 요청 행에도 반납했어요', () => {
+  assert(appJs.includes("data-action=\"alloc-return\" data-id=\"' + a.id + '\" data-label=\"반납했어요\">반납했어요"), '반납했어요 버튼');
+  assert(appJs.includes("if (a.relation === 'borrowed') {"), '내가 빌린 건에만');
+  assert(appJs.includes("openReturnModal(Number(el.dataset.id), el.dataset.label || '반납 완료')"), '버튼 이름을 모달 제목으로');
+  assert(appJs.includes("form.id === 'returnForm'"), '특이사항 메모 반납 모달');
+});
+test('내 신청 카드 — 삭제는 확인창 없이 즉시', () => {
+  assert(appJs.includes('data-action="delete-need"'), '삭제 버튼');
+  assert(appJs.includes("needs/' + el.dataset.id + '?purge=1'"), 'purge 삭제 호출');
+  const branch = appJs.slice(appJs.indexOf("if (action === 'delete-need')"), appJs.indexOf("if (action === 'cancel-need')"));
+  assert(!branch.includes('confirm('), 'confirm 없이 즉시 삭제');
+  assert(branch.includes("toast('삭제했습니다.', 'success')"), '삭제 토스트');
+  assert(branch.includes('reloadNeedsViews(); loadGames(); loadRentals();'), '목록 즉시 갱신');
 });
 test('보유 게임 화면 제목 — 전체 보유 게임 현황 (추가 가능)', () => {
-  assert(appJs.includes("'전체 보유 게임 현황 (추가 가능)'"), '화면 제목');
-  assert(indexHtml.includes('전체 보유 현황'), '상단 탭 이름');
+  assert(appJs.includes("'전체 보유 게임 현황 (추가 가능)'"), '1번 탭 기본 화면 제목');
+  assert(indexHtml.includes('필요 신청 · 매칭'), '상단 1번 탭 이름');
 });
 test('입장 화면 기본 코드 안내 문구는 없음', () => {
   assert(!indexHtml.includes('처음에는'), '기본 코드 안내 제거');
@@ -1273,15 +1419,36 @@ test('app.js 문법 오류 없음 (브라우저에서 바로 실행 가능)', ()
   new Function(appJs);
 });
 
-test('보유 현황 상단 — 내 신청 · 전체 멤버 신청 현황 · + 게임 추가', () => {
+test('상단 헤더 — 로그아웃 버튼 (모든 화면 · 모바일 포함)', () => {
+  const header = indexHtml.slice(indexHtml.indexOf('<header class="topbar">'), indexHtml.indexOf('</header>'));
+  const right = header.slice(header.indexOf('class="topbar-right"'));
+  assert(right.includes('id="logoutButton"'), '헤더 우측 로그아웃 버튼');
+  assert(right.indexOf('id="logoutButton"') > right.indexOf('id="meButton"'), '사용자 전환 버튼 옆');
+  assert(header.includes('data-action="logout"'), '로그아웃 동작');
+  assert(indexHtml.split('id="logoutButton"').length - 1 === 1, '입장 화면에는 없음 — 헤더에만');
+  assert(appJs.includes('function logout(silent)'), '로그아웃 함수');
+  assert(appJs.includes("localStorage.removeItem('fg.token')"), '토큰 삭제');
+  assert(appJs.includes("if (input) { input.value = ''; input.focus(); }"), '입장 코드 입력값 초기화');
+  assert(appJs.includes("const err = $('#loginError');"), '오류 문구 초기화');
+  assert(appJs.includes("showLogin();\n}"), '첫 입장 화면으로 복귀');
+  assert(appJs.includes("if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);"), '로그아웃 시 URL 해시 제거');
+  assert(appCss.includes('.logout-btn'), '로그아웃 스타일');
+  assert(appCss.includes('.logout-btn { height: 36px; padding: 0 8px; font-size: 13px; }'), '모바일 컴팩트 배치');
+  assert(indexHtml.includes('<span class="lbl-short">나가기</span>'), '모바일 나가기 라벨');
+});
+
+test('보유 현황 상단 — 필요 신청 · 매칭 · 전체 멤버 신청 현황 · + 게임 추가', () => {
   const a = appJs.indexOf('data-action="holds-needs"');
   const b = appJs.indexOf('data-action="holds-board"');
   const c = appJs.indexOf('data-action="add-game">＋ 게임 추가');
-  assert(a > 0, '내 신청 버튼');
+  assert(appJs.includes('class="btn filled" data-action="holds-needs">필요 신청 · 매칭'), '강조된 필요 신청 · 매칭 버튼');
+  assert(appCss.includes('.btn.filled { background: var(--blue); border-color: var(--blue); color: #fff;'), '파란 primary 스타일');
+  assert(appJs.includes('data-action="holds-needs">필요 신청 · 매칭</button>'), '버튼 이름');
   assert(b > a, '전체 멤버 신청 현황이 두 번째');
   assert(c > b, '+ 게임 추가가 세 번째');
   assert(appJs.includes('보유 게임 표 보기'), '보유 표 보기 토글');
   assert(!appJs.includes('data-action="needs-view"'), '필요 신청 화면의 전환 버튼 제거');
+  assert(!appJs.includes('data-action="holds-needs">내 신청<'), '예전 내 신청 라벨 없음');
   assert(appJs.includes('👥 전체 멤버 신청·매칭 현황'), '현황 화면 제목');
   assert(appJs.includes('function boardVisible()'), '보유 현황 안 현황 보기');
 });
@@ -1314,6 +1481,13 @@ test('보유 목록에 추가 일시·최초 소유자 표시', () => {
   assert(appCss.includes('.where-line'), '현 위치 스타일');
   assert(appJs.includes('id="addedOnly"'), '새로 추가만 필터');
   assert(appJs.includes("params.set('origin', 'user')"), 'origin=user 필터');
+});
+
+test('내 대여 관리 — 상단 탭·화면 제목', () => {
+  assert(indexHtml.includes('<span class="lbl-long">내 대여 관리</span><span class="lbl-short">내 대여</span>'), '상단 탭 이름');
+  assert(appJs.includes("rentals: ['내 대여 관리',"), '화면 제목');
+  assert(!appJs.includes("rentals: ['대여 관리',"), '예전 제목 없음');
+  assert(!indexHtml.includes('>대여 관리<'), '예전 탭 이름 없음');
 });
 
 test('이번 주 대여 및 반납 — 탭·카드 이름', () => {

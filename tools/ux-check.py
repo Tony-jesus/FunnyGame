@@ -56,7 +56,10 @@ def switch_member(page, name):
 
 
 def open_needs(page):
-    page.click('#tabbar .tab[data-tab="needs"]')
+    """전체 보유 현황 → 오른쪽 위 '필요 신청 · 매칭' (보유 현황 안 하위 보기)"""
+    page.click('#tabbar .tab[data-tab="holds"]')
+    page.wait_for_selector('[data-action="holds-needs"]', timeout=15000)
+    page.click('[data-action="holds-needs"]')
     page.wait_for_selector('#needGameInput', timeout=15000)
 
 
@@ -119,14 +122,25 @@ try:
         page.wait_for_selector('#memberPicker .member-card', timeout=60000)
         assert CREDIT in page.inner_text('#memberView'), '본인 선택 화면 푸터'
         page.click('#memberPicker .member-card:has-text("윤정연")')
-        page.wait_for_selector('#needGameInput', timeout=60000)
+        page.wait_for_selector('table.grid tbody tr', timeout=60000)
         tabs = page.locator('#tabbar .tab .lbl-long').all_inner_texts()
-        assert tabs == ['필요 신청 · 매칭', '이번 주 대여·반납', '대여 관리', '이력', '전체 보유 현황', '설정'], tabs
+        assert tabs == ['필요 신청 · 매칭', '이번 주 대여·반납', '내 대여 관리', '이력', '설정'], tabs
         assert '필요 신청 · 매칭' in page.inner_text('#tabbar .tab.active')
+        assert '전체 보유 게임 현황 (추가 가능)' in page.inner_text('.page-title')
+        assert page.inner_text('#logoutButton').strip() != '', '로그아웃 버튼'
         assert CREDIT in page.inner_text('.app-credit'), '본 화면 고정 푸터'
-        log('입장 → 첫 화면 필요 신청 · 매칭, 탭 순서·푸터 확인')
+        log('입장 → 1번 탭(필요 신청 · 매칭) 기본 화면 = 전체 보유 현황 표, 5개 탭·로그아웃·푸터 확인')
+        page.click('[data-action="holds-needs"]')
+        page.wait_for_selector('#needGameInput', timeout=15000)
+        assert page.evaluate('location.hash') == '#needs'
+        assert '← 보유 게임 표 보기' in page.inner_text('.page-head')
+        log('보유 현황 → 필요 신청 · 매칭 (새 필요 신청 + 내 신청 현황)')
+        page.click('[data-action="holds-table"]')
+        page.wait_for_selector('table.grid tbody tr', timeout=15000)
+        assert page.evaluate('location.hash') == '#holds'
 
         # 윤정연이 서펜티나 2개를 먼저 신청 → 강신미 화면에 선점으로 표시
+        open_needs(page)
         submit_need(page, '서펜티나', 2, use_date)
         page.click('.modal [data-action="close-modal"]')
         page.wait_for_timeout(1200)
@@ -206,7 +220,7 @@ try:
         # 다시 신청 — 보유 표로 돌아간 뒤 필요 신청 화면
         page.click('[data-action="holds-table"]')
         page.wait_for_selector('table.grid tbody tr', timeout=20000)
-        page.click('#tabbar .tab[data-tab="needs"]')
+        open_needs(page)
         page.wait_for_selector('#needList', timeout=15000)
         page.wait_for_timeout(600)
         card = page.locator('#needList .need-card').first

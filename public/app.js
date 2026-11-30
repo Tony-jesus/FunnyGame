@@ -122,6 +122,7 @@ function showApp() {
   $('#appView').classList.remove('hidden');
   renderMeButton();
   render();
+  loadTabData(state.tab);
 }
 function renderMemberPicker() {
   $('#memberPicker').innerHTML = state.members.map(m =>
@@ -186,6 +187,10 @@ function setTab(tab) {
   closeMeMenu();
   if (window.location.hash !== '#' + tab) window.history.replaceState(null, '', '#' + tab);
   render();
+  loadTabData(tab);
+}
+
+function loadTabData(tab) {
   if (!state.me) return;
   if (tab === 'holds' && !state.games.items.length) loadGames();
   if (tab === 'needs') loadNeeds();
@@ -903,7 +908,6 @@ document.addEventListener('click', async (ev) => {
       state.games.items = []; state.needs = []; state.week = null; state.history.data = null; state.rentals = [];
       showApp();
       toast(data.member.name + '님으로 전환했습니다.');
-      if (state.tab === 'holds') loadGames();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }

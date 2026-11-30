@@ -294,7 +294,7 @@ function showHoldsView(view) {
   render();
   if (view === 'board') loadBoard();
   else if (view === 'needs') loadNeeds();
-  else loadGames();
+  else { loadGames(); loadLoans(); }
 }
 
 function loadTabData(tab) {
@@ -1905,7 +1905,7 @@ document.addEventListener('click', async (ev) => {
     try {
       await api('needs/' + el.dataset.id + '?purge=1', { method: 'DELETE' });
       toast('삭제했습니다.', 'success');
-      reloadNeedsViews(); loadGames(); loadRentals();
+      reloadNeedsViews(); loadGames(); loadRentals(); loadLoans();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -1925,7 +1925,7 @@ document.addEventListener('click', async (ev) => {
     try {
       await api('allocations/' + id, { method: 'PATCH', body: { action: map[action] } });
       toast(map[action] === 'activate' ? '대여 중으로 바꿨습니다.' : '배정을 취소했습니다.', 'success');
-      reloadNeedsViews(); loadGames(); loadRentals(); loadWeek(state.weekDate);
+      reloadNeedsViews(); loadGames(); loadRentals(); loadWeek(state.weekDate); loadLoans();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -1939,7 +1939,7 @@ document.addEventListener('click', async (ev) => {
     try {
       await api('allocations/' + id, { method: 'PATCH', body: { action: 'activate' } });
       toast(label + ' — 대여 중으로 바꿨습니다.', 'success');
-      loadWeek(state.weekDate); loadNeeds(); loadRentals(); loadGames();
+      loadWeek(state.weekDate); loadNeeds(); loadRentals(); loadGames(); loadLoans();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -2184,7 +2184,7 @@ document.addEventListener('submit', async (ev) => {
       const data = await api('allocations/' + id, { method: 'PATCH', body: { action: 'return', memo } });
       closeModal();
       toast(data.note ? '반납 완료 — 특이사항도 기록했습니다.' : '반납 완료 — 가용 수량이 바로 복구되었습니다.', 'success');
-      reloadNeedsViews(); loadGames(); loadRentals(); loadWeek(state.weekDate);
+      reloadNeedsViews(); loadGames(); loadRentals(); loadWeek(state.weekDate); loadLoans();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -2206,7 +2206,7 @@ document.addEventListener('submit', async (ev) => {
       await api('allocations/' + id, { method: 'PATCH', body: { action: 'extend', dueDate: $('#extDate').value, memo: $('#extMemo').value.trim() } });
       closeModal();
       toast('반납 기간을 연장했습니다.', 'success');
-      loadNeeds(); loadRentals(); loadWeek(state.weekDate);
+      loadNeeds(); loadRentals(); loadWeek(state.weekDate); loadLoans();
     } catch (err) { toast(err.message, 'error'); }
   }
 });

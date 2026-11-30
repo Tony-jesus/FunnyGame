@@ -1,6 +1,6 @@
 /**
  * GET  /api/settings — 설정 화면에 필요한 정보 (입장 코드 원문은 절대 내려주지 않음)
- * POST /api/settings — { action: 'change-code', currentCode, newCode }
+ * POST /api/settings — { action: 'change-code', currentCode, newCode }  ※ 관리자 모드에서만
  */
 import { openDb, getMember, getSetting } from '../_lib/db.js';
 import { requireSession, verifyEntryCode, changeEntryCode, getSessionSecret } from '../_lib/session.js';
@@ -14,6 +14,7 @@ export async function onRequestGet(context) {
   if (!auth.ok) return auth.response;
 
   const changedAt = await getSetting(db, 'entry_code_changed_at', '');
+  const adminChangedAt = await getSetting(db, 'admin_code_changed_at', '');
   const seededAt = await getSetting(db, 'seeded_at', '');
   const seedVersion = await getSetting(db, 'seed_version', '');
   const member = auth.session.memberId ? await getMember(db, auth.session.memberId) : null;
@@ -21,8 +22,11 @@ export async function onRequestGet(context) {
   return json({
     ok: true,
     me: member,
+    isAdmin: !!auth.session.admin,
     customEntryCode: !!changedAt,
     entryCodeChangedAt: changedAt || null,
+    customAdminCode: !!adminChangedAt,
+    adminCodeChangedAt: adminChangedAt || null,
     seededAt: seededAt || null,
     seedVersion: seedVersion || null
   });
@@ -34,6 +38,11 @@ export async function onRequestPost(context) {
   try { db = await openDb(env); } catch (err) { return fail(err.message, 500); }
   const auth = await requireSession(context);
   if (!auth.ok) return auth.response;
+
+  /* 입장 코드는 관리자 모드에서만 바꿀 수 있습니다. (일반 설정 화면에는 이 카드가 없습니다) */
+  if (!auth.session.admin) {
+    return fail('입장 코드는 관리자 모드에서만 바꿀 수 있습니다.', 403, { code: 'admin_required' });
+  }
 
   const body = await readJson(context.request);
   if (cleanText(body.action, 20) !== 'change-code') {

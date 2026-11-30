@@ -55,11 +55,10 @@ export async function onRequestGet(context) {
   if (onlyNew) {
     where.push("COALESCE(g.origin, 'seed') = 'user'");
   }
-  // 대여 중인 게임만 (현재 다른 사람에게 나가 있는 배정이 있는 게임)
+  // 대여 중인 게임만 (그 상태의 배정이 있는 게임 — 본인 보유분 사용 포함)
   if (LOAN_FILTER_STATES.includes(loanState)) {
     where.push("EXISTS (SELECT 1 FROM allocations a JOIN needs n ON n.id = a.need_id " +
-      "WHERE n.game_id = g.id AND a.state = ? AND n.status <> 'cancelled' " +
-      "AND n.member_id <> a.provider_member_id)");
+      "WHERE n.game_id = g.id AND a.state = ? AND n.status <> 'cancelled')");
     params.push(loanState);
   }
   const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
@@ -155,8 +154,9 @@ export async function onRequestGet(context) {
 
 /**
  * 현 위치 — 지금 밖으로 나가 있거나(대여 중) 나갈 예정(대여 요청)인 건.
- *   · 내가 내 것을 쓰는 건(본인)은 '이동'이 아니므로 뺍니다.
- * → [{ allocationId, state, qty, holderId, holderName, ownerId, ownerName,
+ *   · 본인 보유분을 자기가 쓰는 건(내가 사용)도 같은 3단계로 함께 보입니다.
+ *     → owner·holder가 같은 사람(isSelf: true)으로 내려갑니다.
+ * → [{ allocationId, state, qty, holderId, holderName, ownerId, ownerName, isSelf,
  *      useDate, dueDate, when, whenKst, changed, changedKst }]
  *   · changed/changedKst = 마지막 상태 변경(받았어요·반납·연장) 시각 — 📍 현 위치에 표시
  */
@@ -173,7 +173,6 @@ async function whereaboutsMap(db, gameIds) {
        JOIN members om ON om.id = a.provider_member_id
       WHERE a.state IN ('reserved', 'active')
         AND n.status <> 'cancelled'
-        AND n.member_id <> a.provider_member_id
         AND n.game_id IN (` + gameIds.map(() => '?').join(',') + `)
       ORDER BY CASE WHEN a.state = 'active' THEN 0 ELSE 1 END, n.use_date, a.id`
   ).bind(...gameIds).all();
@@ -192,6 +191,7 @@ async function whereaboutsMap(db, gameIds) {
       holderName: row.holder_name,
       ownerId: Number(row.owner_id),
       ownerName: row.owner_name,
+      isSelf: Number(row.holder_id) === Number(row.owner_id),
       useDate: row.use_date || null,
       dueDate: row.due_date || null,
       when: when || null,

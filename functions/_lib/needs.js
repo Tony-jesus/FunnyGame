@@ -156,6 +156,8 @@ export async function candidatesFor(db, need) {
 /**
  * 단건 필요 신청 생성 — POST /api/needs 와 '다시 신청'(needs/:id/repeat) 이 함께 씁니다.
  * · 본인 보유분에서 먼저 차감하고, 부족하면 후보를 돌려줍니다.
+ * · 본인 보유분(내가 사용) 배정도 타인 대여와 똑같이 '대여 요청'(reserved)으로 시작하고,
+ *   내 대여 관리에서 '대여 중'(active) → '반납 완료'(returned)로 바뀝니다.
  * · 규칙(수량 1~99, 날짜 형식·지난 날짜 30일 제한)은 두 경로 모두 동일합니다.
  */
 export async function createNeed(db, memberId, input) {
@@ -191,9 +193,10 @@ export async function createNeed(db, memberId, input) {
   if (!needId) return { ok: false, status: 500, message: '신청을 저장하지 못했습니다.' };
 
   if (selfQty > 0) {
+    /* 타인에게 받는 배정과 같은 '대여 요청'으로 시작 — 내 대여 관리에서 대여 중·반납 완료로 바꿉니다. */
     await db.prepare(
       `INSERT INTO allocations (need_id, provider_member_id, qty, state, due_date, memo, created_at, updated_at)
-       VALUES (?, ?, ?, 'active', ?, '내 보유분', ?, ?)`
+       VALUES (?, ?, ?, 'reserved', ?, '내 보유분', ?, ?)`
     ).bind(needId, memberId, selfQty, useDate, now, now).run();
   }
 

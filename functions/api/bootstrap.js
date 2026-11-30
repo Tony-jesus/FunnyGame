@@ -46,12 +46,12 @@ export async function onRequestGet(context) {
   ).bind(me.id).first() : null;
 
   // 상단 '📦 현재 대여 중 N건' 버튼용 — 전체 멤버 기준 지금 나가 있는 대여 건수
+  // (본인 보유분을 자기가 쓰는 건도 같은 3단계로 집계합니다.)
   const loanRows = await db.prepare(
     `SELECT CASE WHEN a.state = 'active' THEN 'active' ELSE 'reserved' END AS kind, COUNT(*) AS n
        FROM allocations a JOIN needs n ON n.id = a.need_id
       WHERE a.state IN ('reserved', 'active')
         AND n.status <> 'cancelled'
-        AND n.member_id <> a.provider_member_id
       GROUP BY kind`
   ).all();
   const loanCounts = { active: 0, reserved: 0 };
@@ -65,6 +65,7 @@ export async function onRequestGet(context) {
   return json({
     ok: true,
     me,
+    isAdmin: !!auth.session.admin,
     members: await listMembers(db),
     stats: {
       items: Number(totals.items) || 0,

@@ -3,7 +3,8 @@
  * ------------------------------------------------------------------
  * · 대여 요청(reserved) · 대여 중(active) · 반납 완료(returned) 세 상태를
  *   한 목록으로 돌려줍니다. (반납 끝난 건은 최근 90일만)
- * · 본인 보유분을 자기가 쓰는 건(self)은 '이동'이 아니므로 뺍니다.
+ * · 본인 보유분을 자기가 쓰는 건(self)도 타인 대여와 똑같이 들어갑니다.
+ *   → 소유자와 사용자가 같아 relation='self' 로 구분합니다.
  * · 쿼리
  *     ?state=reserved|active|returned   그 상태만
  *     (없으면 전부 — 대여 중 → 대여 요청 → 반납 완료 순)
@@ -13,7 +14,7 @@
  *       totals: { loans, reserved, returned, qty, games, holders },
  *       loans: [...] }
  *     loans[i] = { id, gameId, gameName, category, qty, state, stateLabel, extended, extendedCount,
- *                  ownerId, ownerName, holderId, holderName, relation,
+ *                  ownerId, ownerName, holderId, holderName, relation, isSelf,
  *                  useDate, dueDate, whenKst, changedKst, appliedAtKst, overdue, ownerNote }
  */
 import { openDb } from '../_lib/db.js';
@@ -51,7 +52,6 @@ export async function onRequestGet(context) {
       WHERE (a.state IN ('reserved', 'active')
              OR (a.state = 'returned' AND COALESCE(a.updated_at, a.created_at) >= ?))
         AND n.status <> 'cancelled'
-        AND n.member_id <> a.provider_member_id
       ORDER BY CASE a.state WHEN 'active' THEN 0 WHEN 'reserved' THEN 1 WHEN 'returned' THEN 2 ELSE 3 END,
                CASE WHEN a.state IN ('reserved', 'active') THEN COALESCE(a.due_date, n.use_date) END ASC,
                COALESCE(a.updated_at, a.created_at) DESC,
@@ -67,6 +67,7 @@ export async function onRequestGet(context) {
     const holderId = Number(r.holder_id);
     const ownerId = Number(r.owner_id);
     const extendedCount = Number(r.extended_count) || 0;
+    const isSelf = holderId === ownerId;
     // 대여 중이면 건네받은 시각, 아직 전달 전이면 신청한 시각
     const when = active
       ? (r.activated_at || r.updated_at || r.created_at)
@@ -90,7 +91,8 @@ export async function onRequestGet(context) {
       holderId,
       holderName: r.holder_name,
       holderColor: r.holder_color,
-      relation: holderId === me ? 'borrowed' : (ownerId === me ? 'lent' : 'other'),
+      relation: isSelf ? 'self' : (holderId === me ? 'borrowed' : (ownerId === me ? 'lent' : 'other')),
+      isSelf,
       useDate: r.use_date || null,
       dueDate: r.due_date || null,
       when: when || null,
@@ -111,7 +113,8 @@ export async function onRequestGet(context) {
     : all;
 
   const gameIds = new Set(activeLoans.map(l => l.gameId));
-  const holderIds = new Set(activeLoans.map(l => l.holderId));
+  /* '빌려 간 사람'은 다른 사람에게 나간 건만 — 내 보유분 사용(self)은 뺍니다. */
+  const holderIds = new Set(activeLoans.filter(l => !l.isSelf).map(l => l.holderId));
 
   return json({
     ok: true,

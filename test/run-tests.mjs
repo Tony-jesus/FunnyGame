@@ -33,6 +33,10 @@ import * as needsBoardApi from '../functions/api/needs/board.js';
 import * as repeatApi from '../functions/api/needs/[id]/repeat.js';
 import * as movesApi from '../functions/api/games/[id]/moves.js';
 import * as loansApi from '../functions/api/loans.js';
+import * as adminEnterApi from '../functions/api/admin/enter.js';
+import * as adminExitApi from '../functions/api/admin/exit.js';
+import * as adminPasswordApi from '../functions/api/admin/password.js';
+import * as resetLoansApi from '../functions/api/reset-loans.js';
 import { openDb } from '../functions/_lib/db.js';
 
 /* ---------------- 테스트 도구 ---------------- */
@@ -248,13 +252,13 @@ test('음수 수량은 400', () => assertEqual(badQty.status, 400));
    ===================================================================== */
 console.log('\n[4] 필요 신청 — 본인 보유분 우선 차감');
 const need1 = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: 8, qty: 2, useDate: TODAY, memo: '테스트' } });
-test('내 보유분에서 먼저 2개 차감', () => {
+test('내 보유분에서 먼저 2개 차감 — 타인 대여처럼 대여 요청으로 시작', () => {
   assertEqual(need1.status, 201);
   assertEqual(need1.data.selfUsed, 2);
   assertEqual(need1.data.shortage, 0);
   assertEqual(need1.data.need.status, 'matched');
   assertEqual(need1.data.need.allocations.length, 1);
-  assertEqual(need1.data.need.allocations[0].state, 'active');
+  assertEqual(need1.data.need.allocations[0].state, 'reserved', '본인 보유분도 대여 요청으로 시작');
   assertEqual(need1.data.need.allocations[0].providerId, 1);
 });
 const availAfter = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('개구리 뒤집기') });
@@ -613,26 +617,43 @@ test('주별 상세 — 그 주에 쓴 게임명과 대여 소유자', () => {
    ===================================================================== */
 console.log('\n[10] 설정 · 입장 코드 변경');
 const settingsGet = await call(settingsApi, 'GET', { token: tokens[1] });
-test('설정 조회 — 기본 코드 사용 중', () => {
+test('설정 조회 — 기본 코드 사용 중 · 관리자 아님', () => {
   assertEqual(settingsGet.status, 200);
   assertEqual(settingsGet.data.customEntryCode, false);
+  assertEqual(settingsGet.data.isAdmin, false);
   assert(!('entryCode' in settingsGet.data) && !('code' in settingsGet.data), '코드 원문은 내려주지 않음');
 });
-const wrongChange = await call(settingsApi, 'POST', { token: tokens[1], body: { action: 'change-code', currentCode: '9999', newCode: 'test5678' } });
+const notAdminChange = await call(settingsApi, 'POST', { token: tokens[1], body: { action: 'change-code', currentCode: '1234', newCode: 'test5678' } });
+test('관리자 모드가 아니면 입장 코드 변경은 403', () => {
+  assertEqual(notAdminChange.status, 403);
+  assertEqual(notAdminChange.data.code, 'admin_required');
+});
+const adminWrong = await call(adminEnterApi, 'POST', { token: tokens[1], path: '/api/admin/enter', body: { password: '9999' } });
+test('관리자 비밀번호가 틀리면 401', () => assertEqual(adminWrong.status, 401));
+const adminEnter = await call(adminEnterApi, 'POST', { token: tokens[1], path: '/api/admin/enter', body: { password: '1234' } });
+const adminToken = adminEnter.data.token;
+test('관리자 모드 시작 — 관리자 표시가 붙은 새 토큰', () => {
+  assertEqual(adminEnter.status, 200);
+  assertEqual(adminEnter.data.isAdmin, true);
+  assert(adminToken && adminToken !== tokens[1], '새 토큰');
+});
+const bootAdmin = await call(bootstrapApi, 'GET', { token: adminToken });
+test('bootstrap 에도 관리자 모드 표시', () => assertEqual(bootAdmin.data.isAdmin, true));
+const wrongChange = await call(settingsApi, 'POST', { token: adminToken, body: { action: 'change-code', currentCode: '9999', newCode: 'test5678' } });
 test('현재 코드가 틀리면 변경 거부', () => assertEqual(wrongChange.status, 401));
-const shortChange = await call(settingsApi, 'POST', { token: tokens[1], body: { action: 'change-code', currentCode: '1234', newCode: '12' } });
+const shortChange = await call(settingsApi, 'POST', { token: adminToken, body: { action: 'change-code', currentCode: '1234', newCode: '12' } });
 test('4자 미만 새 코드는 400', () => assertEqual(shortChange.status, 400));
-const change = await call(settingsApi, 'POST', { token: tokens[1], body: { action: 'change-code', currentCode: '1234', newCode: 'test5678' } });
-test('입장 코드 변경 성공', () => assertEqual(change.status, 200));
+const change = await call(settingsApi, 'POST', { token: adminToken, body: { action: 'change-code', currentCode: '1234', newCode: 'test5678' } });
+test('관리자 모드에서 입장 코드 변경 성공', () => assertEqual(change.status, 200));
 const oldCode = await call(enterApi, 'POST', { body: { code: '1234' } });
 const newCode = await call(enterApi, 'POST', { body: { code: 'test5678' } });
 test('이전 코드 401 · 새 코드 200', () => {
   assertEqual(oldCode.status, 401);
   assertEqual(newCode.status, 200);
 });
-const settingsAfter = await call(settingsApi, 'GET', { token: tokens[1] });
+const settingsAfter = await call(settingsApi, 'GET', { token: adminToken });
 test('설정 화면에 코드 변경 표시', () => assertEqual(settingsAfter.data.customEntryCode, true));
-await call(settingsApi, 'POST', { token: tokens[1], body: { action: 'change-code', currentCode: 'test5678', newCode: '1234' } });
+await call(settingsApi, 'POST', { token: adminToken, body: { action: 'change-code', currentCode: 'test5678', newCode: '1234' } });
 
 /* =====================================================================
    11. 게임 추가 · 신청 취소 · 본인 전환
@@ -1344,15 +1365,16 @@ const indexHtml = fs.readFileSync(new URL('../public/index.html', import.meta.ur
 const creditLine = 'Produced by 정헌수 (Tony Jesus Jung) in 2026 · 7underbar@gmail.com';
 const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const appCss = fs.readFileSync(new URL('../public/app.css', import.meta.url), 'utf8');
-test('탭 순서 — 필요 신청 · 매칭이 첫 탭, 5개 탭', () => {
+test('탭 순서 — 필요 신청 · 매칭이 첫 탭, 관리자 탭은 관리자 모드에서만', () => {
   const tabbar = indexHtml.slice(indexHtml.indexOf('id="tabbar"'), indexHtml.indexOf('</nav>'));
   const tabs = [...tabbar.matchAll(/data-tab="([a-z]+)"/g)].map(m => m[1]);
-  assertDeep(tabs, ['holds', 'week', 'rentals', 'history', 'settings']);
+  assertDeep(tabs, ['holds', 'week', 'rentals', 'history', 'settings', 'admin']);
   const labels = [...tabbar.matchAll(/<span class="lbl-long">([^<]+)<\/span>/g)].map(m => m[1]);
-  assertDeep(labels, ['필요 신청 · 매칭', '이번 주 대여·반납', '내 대여 관리', '이력', '설정']);
+  assertDeep(labels, ['필요 신청 · 매칭', '이번 주 대여·반납', '내 대여 관리', '이력', '설정', '🛡️ 관리자']);
   const shorts = [...tabbar.matchAll(/<span class="lbl-short">([^<]+)<\/span>/g)].map(m => m[1]);
-  assertDeep(shorts, ['필요 신청', '대여·반납', '내 대여', '이력', '설정']);
-  assertEqual(tabs.length, 5, '상단 탭 5개');
+  assertDeep(shorts, ['필요 신청', '대여·반납', '내 대여', '이력', '설정', '🛡️']);
+  assertEqual(tabs.length, 6, '상단 탭 6개(관리자 탭 포함)');
+  assert(indexHtml.includes('id="adminTab" class="tab tab-admin hidden"'), '관리자 탭은 기본 숨김');
   assert(!tabbar.includes('data-tab="needs"'), '별도 필요 신청 탭 없음');
   assert(!tabbar.includes('전체 보유 현황<'), '보유 현황은 상단 탭이 아니라 1번 탭 안');
   assert(appJs.includes("tab: 'holds'"), '기본 탭은 1번 탭(보유 현황 표)');
@@ -1721,16 +1743,26 @@ test('현 위치 — 대여 중 다음에 대여 요청(예약)도 함께', () =
   assertEqual(whereList[1].useDate, TODAY);
 });
 
-// 내가 내 보유분을 쓰는 건은 현 위치에 넣지 않습니다.
-const selfNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: handoverGame.data.game.id, qty: 1, useDate: TODAY } });
-test('내 보유분 사용은 현 위치에서 제외 — 신청 접수', () => {
+// 내가 내 보유분을 쓰는 건도 타인 대여와 같은 3단계로 현 위치에 나옵니다.
+const selfGame22 = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 본인사용위치', qty: 1 } });
+const selfNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: selfGame22.data.game.id, qty: 1, useDate: TODAY } });
+const selfAlloc22 = (selfNeed.data.need.allocations || []).find(a => a.isSelf);
+test('내 보유분 사용 신청 접수 — 본인 배정도 대여 요청으로 시작', () => {
   assertEqual(selfNeed.status, 201);
+  assertEqual(selfNeed.data.selfUsed, 1);
+  assert(selfAlloc22, '본인 배정');
+  assertEqual(selfAlloc22.state, 'reserved');
+  assertEqual(selfAlloc22.ownerName, '강신미');
 });
-const whereSearch3 = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 전달게임') });
+const whereSearch3 = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 본인사용위치') });
 const whereList3 = whereSearch3.data.games[0].whereabouts || [];
-test('현 위치 목록에 본인↔본인 건 없음', () => {
-  assert(!whereList3.some(w => w.holderId === w.ownerId), '본인 건 제외');
-  assertEqual(whereList3.length, 2);
+test('현 위치에 본인↔본인 건도 같은 줄로 (소유 → 내 보유 사용)', () => {
+  assertEqual(whereList3.length, 1, '현 위치 한 줄');
+  assertEqual(whereList3[0].isSelf, true, 'isSelf');
+  assertEqual(whereList3[0].state, 'reserved', '대여 요청으로 시작');
+  assertEqual(whereList3[0].holderId, whereList3[0].ownerId, '소유자 = 사용자');
+  assertEqual(whereList3[0].holderName, '강신미');
+  assertEqual(whereList3[0].qty, 1);
 });
 
 /* =====================================================================
@@ -1738,20 +1770,21 @@ test('현 위치 목록에 본인↔본인 건 없음', () => {
    ===================================================================== */
 console.log('\n[23] 📦 현재 대여 중 현황 탭 버튼');
 
-// 지금 DB에 실제로 나가 있는 대여 건(본인↔본인 제외)을 기준으로 기대값을 만듭니다.
+// 지금 DB에 실제로 나가 있는 대여 건(본인 보유분 사용 포함)을 기준으로 기대값을 만듭니다.
 const activeRows = await sql(
   `SELECT a.id, a.qty, a.due_date, a.extended_count, g.name AS game_name,
-          om.name AS owner_name, hm.name AS holder_name, n.use_date
+          om.name AS owner_name, hm.name AS holder_name, n.use_date,
+          (n.member_id = a.provider_member_id) AS is_self
      FROM allocations a
      JOIN needs n ON n.id = a.need_id
      JOIN games g ON g.id = n.game_id
      JOIN members om ON om.id = a.provider_member_id
      JOIN members hm ON hm.id = n.member_id
-    WHERE a.state = 'active' AND n.status <> 'cancelled' AND n.member_id <> a.provider_member_id`
+    WHERE a.state = 'active' AND n.status <> 'cancelled'`
 );
 const reservedRows = await sql(
   `SELECT a.id FROM allocations a JOIN needs n ON n.id = a.need_id
-    WHERE a.state = 'reserved' AND n.status <> 'cancelled' AND n.member_id <> a.provider_member_id`
+    WHERE a.state = 'reserved' AND n.status <> 'cancelled'`
 );
 const loansRes = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
 const loansData = loansRes.data;
@@ -1867,8 +1900,9 @@ test('주제 분류 칩 바로 위 3배너 — 대여 요청 · 현재 대여 �
 });
 test('클릭하면 소유자 → 대여자 · 일시 · 반납일 · 상태 내역', () => {
   assert(appJs.includes('function loanPanelHtml()'), '내역 패널');
-  assert(appJs.includes('님 소유'), '원소유자 표기');
-  assert(appJs.includes("' 님 · ' + label"), '대여자 · 상태 표기');
+  assert(appJs.includes("' 님 소유"), '원소유자 표기');
+  assert(appJs.includes("' 님' + (self ? ' (내 보유 사용)' : ' · ' + label)"), '대여자 · 상태 표기(내 보유분은 내 보유 사용)');
+  assert(appJs.includes('(내 보유 사용)'), '본인 보유분 표기');
   assert(appJs.includes("const timeLabel = l.state === 'reserved' ? '신청 ' : '변경 '"), '마지막 변경(대여/신청) 일시');
   assert(appJs.includes('">반납 \' + (l.dueDate ? fmtShort(l.dueDate) : \'미정\')'), '반납 예정일');
   assert(appJs.includes('badge(l.state)'), '4상태 배지');
@@ -2433,10 +2467,258 @@ test('반납 메모 없이 끝낸 건에도 나중에 반납 메모 추가', () 
   assertEqual(rmFirstNote.data.note.note, '부속품 확인 필요');
 });
 
+/* =====================================================================
+   28. 본인 보유분도 대여 요청 → 대여 중 → 반납 완료 — 전체 현황 동기화
+   ===================================================================== */
+console.log('\n[28] 본인 보유분 3단계 — 3배너 · 현 위치 · 가용 수량');
+
+// 강신미가 새 게임 2개를 갖고, 그중 1개를 자기가 쓰겠다고 신청합니다.
+const sgGame = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 내보유통일', category: '수학', qty: 2 } });
+const sgGameId = sgGame.data.game.id;
+const sgPath = '/api/games?q=' + encodeURIComponent('테스트 내보유통일');
+const sgBootBefore = await call(bootstrapApi, 'GET', { token: tokens[1] });
+const sgLoansBefore = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
+
+const sgNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: sgGameId, qty: 1, useDate: TODAY } });
+const sgSelf = (sgNeed.data.need.allocations || []).find(a => a.isSelf);
+test('내 보유분 신청 — 대여 요청(reserved)으로 생성', () => {
+  assertEqual(sgNeed.status, 201);
+  assertEqual(sgNeed.data.selfUsed, 1);
+  assert(sgSelf, '본인 배정');
+  assertEqual(sgSelf.state, 'reserved');
+  assertEqual(sgSelf.providerName, '강신미');
+});
+
+const sgGames1 = await call(gamesApi, 'GET', { token: tokens[1], path: sgPath });
+const sgLoans1 = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
+const sgBoot1 = await call(bootstrapApi, 'GET', { token: tokens[1] });
+test('전체 보유 게임 현황 — 📍 현 위치: 강신미 님 소유 → 강신미 님 (내 보유 사용) 대여 요청', () => {
+  const g = sgGames1.data.games.find(x => x.id === sgGameId);
+  assert(g, '게임 행');
+  const w = (g.whereabouts || []).find(x => x.isSelf);
+  assert(w, '현 위치 본인 줄');
+  assertEqual(w.state, 'reserved');
+  assertEqual(w.ownerName, '강신미');
+  assertEqual(w.holderName, '강신미');
+  assertEqual(w.qty, 1);
+  assertEqual(g.available[1], 1, '가용 2 → 1');
+});
+test('3배너 — 대여 요청 +1 · bootstrap stats 도 같은 숫자', () => {
+  assertEqual(sgLoans1.data.reservedCount, sgLoansBefore.data.reservedCount + 1, '대여 요청 배너 +1');
+  assertEqual(sgBoot1.data.stats.reservedLoans, sgBootBefore.data.stats.reservedLoans + 1, 'bootstrap 대여 요청 +1');
+  assertEqual(sgBoot1.data.stats.activeLoans, sgBootBefore.data.stats.activeLoans, '대여 중은 그대로');
+  const row = sgLoans1.data.loans.find(l => l.id === sgSelf.id);
+  assert(row, '현황 목록에 본인 보유분 건');
+  assertEqual(row.relation, 'self');
+  assertEqual(row.isSelf, true);
+  assertEqual(row.ownerName, row.holderName);
+  assertEqual(row.stateLabel, '대여 요청');
+});
+test('현황 패널 문구 — 소유 → 내 보유 사용', () => {
+  assert(appJs.includes("' 님 (내 보유 사용) 대여 중"), '현 위치 본인 줄');
+  assert(appJs.includes("' 님' + (self ? ' (내 보유 사용)' : ' · ' + label)"), '대여 현황 본인 줄');
+});
+
+const sgActivate = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(sgSelf.id) }, body: { action: 'status', state: 'active' }
+});
+const sgGames2 = await call(gamesApi, 'GET', { token: tokens[1], path: sgPath });
+const sgLoans2 = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
+const sgBoot2 = await call(bootstrapApi, 'GET', { token: tokens[1] });
+const sgFilter2 = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?loan=active&limit=200' });
+test('내 대여 관리에서 대여 중으로 변경 — 3배너·현 위치·표 필터에 같이 반영', () => {
+  assertEqual(sgActivate.status, 200);
+  assertEqual(sgActivate.data.allocation.state, 'active');
+  assertEqual(sgLoans2.data.reservedCount, sgLoans1.data.reservedCount - 1, '대여 요청 -1');
+  assertEqual(sgLoans2.data.count, sgLoans1.data.count + 1, '대여 중 +1');
+  assertEqual(sgBoot2.data.stats.activeLoans, sgBoot1.data.stats.activeLoans + 1, 'bootstrap 대여 중 +1');
+  assertEqual(sgBoot2.data.stats.reservedLoans, sgBoot1.data.stats.reservedLoans - 1, 'bootstrap 대여 요청 -1');
+  const w = (sgGames2.data.games.find(x => x.id === sgGameId).whereabouts || []).find(x => x.isSelf);
+  assert(w, '현 위치 유지');
+  assertEqual(w.state, 'active');
+  assert(sgFilter2.data.games.some(g => g.id === sgGameId), '대여 중 표 필터에도 포함');
+});
+
+const sgReturn = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(sgSelf.id) }, body: { action: 'status', state: 'returned' }
+});
+const sgGames3 = await call(gamesApi, 'GET', { token: tokens[1], path: sgPath });
+const sgLoans3 = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
+const sgBoot3 = await call(bootstrapApi, 'GET', { token: tokens[1] });
+test('반납 완료 — 가용 수량 원복 · 현 위치 정리 · 배너 이동', () => {
+  assertEqual(sgReturn.status, 200);
+  assertEqual(sgReturn.data.allocation.state, 'returned');
+  assertEqual(sgReturn.data.availabilityRestored, true);
+  const g = sgGames3.data.games.find(x => x.id === sgGameId);
+  assertEqual(g.available[1], 2, '가용 1 → 2 원복');
+  assertEqual((g.whereabouts || []).filter(x => x.isSelf).length, 0, '현 위치에서 정리');
+  assertEqual(sgLoans3.data.count, sgLoans2.data.count - 1, '대여 중 -1');
+  assertEqual(sgLoans3.data.returnedCount, sgLoans2.data.returnedCount + 1, '반납 완료 +1');
+  assertEqual(sgBoot3.data.stats.activeLoans, sgBoot2.data.stats.activeLoans - 1, 'bootstrap 대여 중 -1');
+  assertEqual(sgBoot3.data.stats.reservedLoans, sgBoot2.data.stats.reservedLoans, '대여 요청은 그대로');
+});
+const sgReturnedList = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans?state=returned' });
+test('반납 완료 배너 목록에 본인 보유분 건도 남음', () => {
+  const row = sgReturnedList.data.loans.find(l => l.id === sgSelf.id);
+  assert(row, '반납 완료 목록');
+  assertEqual(row.state, 'returned');
+  assertEqual(row.relation, 'self');
+});
+const sgRentals = await call(allocationsApi, 'GET', { token: tokens[1], path: '/api/allocations?scope=self' });
+test('내 대여 관리 — 내 보유분 사용 3건 모두 같은 3단계', () => {
+  const row = (sgRentals.data.allocations || []).find(a => a.id === sgSelf.id);
+  assert(row, '내 대여 관리 행');
+  assertEqual(row.relation, 'self');
+  assertEqual(row.state, 'returned');
+});
+
+/* =====================================================================
+   29. 🛡️ 관리자 모드 — 입장 코드 · 대여 현황 리셋
+   ===================================================================== */
+console.log('\n[29] 관리자 모드 — 입장 코드 · 대여 현황 리셋');
+
+const noAdminReset = await call(resetLoansApi, 'POST', { token: tokens[1], path: '/api/reset-loans', body: { scope: 'reserved' } });
+test('관리자 모드가 아니면 리셋은 403', () => {
+  assertEqual(noAdminReset.status, 403);
+  assertEqual(noAdminReset.data.code, 'admin_required');
+});
+const badScope = await call(resetLoansApi, 'POST', { token: adminToken, path: '/api/reset-loans', body: { scope: 'nonsense' } });
+test('없는 리셋 범위는 400', () => assertEqual(badScope.status, 400));
+
+/* 준비 — 이민아(3) 게임 3개로 내 보유분 1개(대여 요청) + 대여 중 1건 + 반납 완료 1건 */
+const rsGame = await call(gamesApi, 'POST', { token: tokens[3], body: { name: '테스트 리셋게임', qty: 3 } });
+const rsGameId = rsGame.data.game.id;
+const rsPath = '/api/games?q=' + encodeURIComponent('테스트 리셋게임');
+const rsSelfNeed = await call(needsApi, 'POST', { token: tokens[3], body: { gameId: rsGameId, qty: 1, useDate: TODAY } });
+const rsSelfAllocId = (rsSelfNeed.data.need.allocations || []).find(a => a.isSelf).id;
+const rsBorrow = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: rsGameId, qty: 1, useDate: TODAY } });
+const rsBorrowAlloc = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(rsBorrow.data.need.id) }, body: { picks: [{ memberId: 3, qty: 1 }] }
+});
+const rsActiveId = rsBorrowAlloc.data.need.allocations.find(a => !a.isSelf).id;
+await call(allocationApi, 'PATCH', { token: tokens[1], params: { id: String(rsActiveId) }, body: { action: 'status', state: 'active' } });
+const rsBorrow2 = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: rsGameId, qty: 1, useDate: TODAY } });
+const rsBorrow2Alloc = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(rsBorrow2.data.need.id) }, body: { picks: [{ memberId: 3, qty: 1 }] }
+});
+const rsReturnedId = rsBorrow2Alloc.data.need.allocations.find(a => !a.isSelf).id;
+await call(allocationApi, 'PATCH', { token: tokens[1], params: { id: String(rsReturnedId) }, body: { action: 'status', state: 'returned' } });
+
+const rsHeldBefore = Number((await sqlOne('SELECT COUNT(*) AS n FROM holdings')).n);
+const rsGamesBefore = Number((await sqlOne('SELECT COUNT(*) AS n FROM games')).n);
+const rsUsageBefore = Number((await sqlOne('SELECT COUNT(*) AS n FROM usage_log')).n);
+const rsAvailBefore = await call(gamesApi, 'GET', { token: tokens[3], path: rsPath });
+test('리셋 전 — 대여 요청 포함 가용 3 → 1', () => {
+  assertEqual(rsAvailBefore.data.games.find(g => g.id === rsGameId).available[3], 1);
+});
+
+const rsResetReserved = await call(resetLoansApi, 'POST', { token: adminToken, path: '/api/reset-loans', body: { scope: 'reserved' } });
+const rsAvailAfterReserved = await call(gamesApi, 'GET', { token: tokens[3], path: rsPath });
+const rsLeftReserved = await sqlOne("SELECT COUNT(*) AS n FROM allocations WHERE state = 'reserved'");
+const rsSelfNeedRow = await sqlOne('SELECT COUNT(*) AS n FROM needs WHERE id = ?', [rsSelfNeed.data.need.id]);
+test('대여 요청 리셋 — 그 상태만 비우고 원소유자 수량 원복', () => {
+  assertEqual(rsResetReserved.status, 200);
+  assert(rsResetReserved.data.removedAllocations >= 2, '지운 건수: ' + rsResetReserved.data.removedAllocations);
+  assertEqual(Number(rsLeftReserved.n), 0, '대여 요청 0건');
+  assertEqual(rsResetReserved.data.counts.reserved, 0);
+  assertEqual(Number(rsSelfNeedRow.n), 0, '빈 신청도 함께 정리');
+  assertEqual(rsAvailAfterReserved.data.games.find(g => g.id === rsGameId).available[3], 2, '본인 보유분 1개 원복');
+  assert((rsAvailAfterReserved.data.games.find(g => g.id === rsGameId).whereabouts || []).every(w => w.state === 'active'), '대여 중은 그대로');
+});
+
+const rsResetActive = await call(resetLoansApi, 'POST', { token: adminToken, path: '/api/reset-loans', body: { scope: 'active' } });
+const rsAvailAfterActive = await call(gamesApi, 'GET', { token: tokens[3], path: rsPath });
+test('대여 중 리셋 — 대여 중만 비우고 가용 수량 원복', () => {
+  assertEqual(rsResetActive.status, 200);
+  assertEqual(rsResetActive.data.counts.active, 0);
+  assertEqual(rsAvailAfterActive.data.games.find(g => g.id === rsGameId).available[3], 3, '가용 2 → 3');
+  assertEqual((rsAvailAfterActive.data.games.find(g => g.id === rsGameId).whereabouts || []).length, 0, '현 위치 정리');
+});
+
+const rsResetReturned = await call(resetLoansApi, 'POST', { token: adminToken, path: '/api/reset-loans', body: { scope: 'returned' } });
+test('반납 완료 리셋 — 반납 완료 목록만 비움', () => {
+  assertEqual(rsResetReturned.status, 200);
+  assert(rsResetReturned.data.removedAllocations >= 1);
+  assertEqual(rsResetReturned.data.counts.returned, 0);
+});
+
+const rsFullReset = await call(resetLoansApi, 'POST', { token: adminToken, path: '/api/reset-loans', body: { scope: 'all' } });
+const rsLeftAll = await sqlOne('SELECT COUNT(*) AS n FROM allocations');
+const rsHeldAfter = Number((await sqlOne('SELECT COUNT(*) AS n FROM holdings')).n);
+const rsGamesAfter = Number((await sqlOne('SELECT COUNT(*) AS n FROM games')).n);
+const rsUsageAfter = Number((await sqlOne('SELECT COUNT(*) AS n FROM usage_log')).n);
+const rsBootAfter = await call(bootstrapApi, 'GET', { token: tokens[1] });
+const rsLoansAfter = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
+const rsAvailAfterAll = await call(gamesApi, 'GET', { token: tokens[3], path: rsPath });
+test('전체 리셋 — 대여 0건 · 모든 게임 가용 수량 원복 · 보유/시트 이력 보존', () => {
+  assertEqual(rsFullReset.status, 200);
+  assertEqual(Number(rsLeftAll.n), 0, '배정 0건');
+  assertEqual(rsFullReset.data.counts.reserved, 0);
+  assertEqual(rsFullReset.data.counts.active, 0);
+  assertEqual(rsFullReset.data.counts.returned, 0);
+  assertEqual(rsHeldAfter, rsHeldBefore, 'holdings 그대로');
+  assertEqual(rsGamesAfter, rsGamesBefore, '게임 목록 그대로');
+  assertEqual(rsUsageAfter, rsUsageBefore, 'usage_log 그대로');
+  assert(rsFullReset.data.preserved.holdings && rsFullReset.data.preserved.games && rsFullReset.data.preserved.usageLog, '보존 확인');
+  assertEqual(rsBootAfter.data.stats.activeLoans, 0);
+  assertEqual(rsBootAfter.data.stats.reservedLoans, 0);
+  assertEqual(rsLoansAfter.data.loans.length, 0);
+  assertEqual(rsAvailAfterAll.data.games.find(g => g.id === rsGameId).available[3], 3, '전부 원복');
+});
+
+/* 관리자 비밀번호 · 관리자 모드 종료 */
+const adminPwWrong = await call(adminPasswordApi, 'POST', { token: adminToken, path: '/api/admin/password', body: { currentPassword: '9999', newPassword: 'admin5678' } });
+test('관리자 비밀번호 변경 — 지금 비밀번호가 틀리면 401', () => assertEqual(adminPwWrong.status, 401));
+const adminPwShort = await call(adminPasswordApi, 'POST', { token: adminToken, path: '/api/admin/password', body: { currentPassword: '1234', newPassword: '12' } });
+test('새 관리자 비밀번호 4자 미만은 400', () => assertEqual(adminPwShort.status, 400));
+const adminPwOk = await call(adminPasswordApi, 'POST', { token: adminToken, path: '/api/admin/password', body: { currentPassword: '1234', newPassword: 'admin5678' } });
+test('관리자 비밀번호 변경 성공', () => assertEqual(adminPwOk.status, 200));
+const reEnterOld = await call(adminEnterApi, 'POST', { token: tokens[1], path: '/api/admin/enter', body: { password: '1234' } });
+const reEnterNew = await call(adminEnterApi, 'POST', { token: tokens[1], path: '/api/admin/enter', body: { password: 'admin5678' } });
+test('바꾼 뒤에는 새 비밀번호로만 관리자 모드', () => {
+  assertEqual(reEnterOld.status, 401);
+  assertEqual(reEnterNew.status, 200);
+});
+await call(adminPasswordApi, 'POST', { token: adminToken, path: '/api/admin/password', body: { currentPassword: 'admin5678', newPassword: '1234' } });
+
+const adminExit = await call(adminExitApi, 'POST', { token: adminToken, path: '/api/admin/exit' });
+const bootAfterExit = await call(bootstrapApi, 'GET', { token: adminExit.data.token });
+const resetAfterExit = await call(resetLoansApi, 'POST', { token: adminExit.data.token, path: '/api/reset-loans', body: { scope: 'all' } });
+test('관리자 모드 종료 — 같은 본인 · 리셋은 다시 403', () => {
+  assertEqual(adminExit.status, 200);
+  assertEqual(adminExit.data.isAdmin, false);
+  assertEqual(bootAfterExit.data.isAdmin, false);
+  assert(bootAfterExit.data.me && bootAfterExit.data.me.id === 1, '본인 그대로');
+  assertEqual(resetAfterExit.status, 403);
+});
+
+/* 화면 — 일반 설정에서는 입장 코드 카드가 없고, 관리자 탭은 관리자 모드에서만 */
+test('화면 — 관리자 탭은 관리자 모드일 때만 · 일반 설정에는 입장 코드 카드 없음', () => {
+  const settingsChunk = appJs.slice(appJs.indexOf('function renderSettings'), appJs.indexOf('function resetScopeButtonsHtml'));
+  assert(!settingsChunk.includes('id="codeForm"'), '일반 설정에 코드 변경 카드 없음');
+  assert(settingsChunk.includes('data-action="admin-open"'), '🛡️ 관리자 모드 켜기 버튼');
+  assert(settingsChunk.includes('관리자 모드 사용 중'), '관리자일 때 표시');
+  const resetChunk = appJs.slice(appJs.indexOf('function resetScopeButtonsHtml'), appJs.indexOf('function renderAdmin'));
+  for (const s of ['reserved', 'active', 'returned', 'all']) {
+    assert(resetChunk.includes("btn('" + s + "'"), '리셋 버튼 ' + s);
+  }
+  assert(appJs.includes("data-scope=\"All\"") || appJs.includes('data-scope="' + "' + scope + '"), '상태별 리셋 버튼');
+  const adminChunk = appJs.slice(appJs.indexOf('function renderAdmin'), appJs.indexOf('function openAdminModal'));
+  assert(adminChunk.includes('id="codeForm"'), '관리자 탭에 입장 코드 변경');
+  assert(adminChunk.includes('id="adminPwForm"'), '관리자 비밀번호 변경');
+  assert(adminChunk.includes('data-action="admin-exit"'), '관리자 모드 종료');
+  assert(adminChunk.includes('resetScopeButtonsHtml()'), '대여 현황 리셋');
+  assert(indexHtml.includes('id="adminTab"'), '상단 관리자 탭');
+  assert(indexHtml.includes('tab-admin hidden'), '기본은 숨김');
+  assert(appJs.includes("classList.toggle('hidden', !state.isAdmin)"), '관리자일 때만 보임');
+  assert(appJs.includes('RESET_CONFIRM'), '확인창 문구');
+  assert(appJs.includes('reset-loans'), '리셋 API 호출');
+});
+
 /* 캐시 무력화 */
-test('캐시 무력화 — app.css/app.js ?v=20261130_4', () => {
-  assert(indexHtml.includes('app.css?v=20261130_4'), 'css 버전');
-  assert(indexHtml.includes('app.js?v=20261130_4'), 'js 버전');
+test('캐시 무력화 — app.css/app.js ?v=20261130_5', () => {
+  assert(indexHtml.includes('app.css?v=20261130_5'), 'css 버전');
+  assert(indexHtml.includes('app.js?v=20261130_5'), 'js 버전');
 });
 
 /* ---------------- 결과 ---------------- */

@@ -8,6 +8,7 @@
 const state = {
   token: localStorage.getItem('fg.token') || '',
   me: null,
+  isAdmin: false,
   members: [],
   stats: null,
   categories: [],
@@ -218,9 +219,16 @@ function showApp() {
   $('#loginView').classList.add('hidden');
   $('#memberView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
+  syncAdminUi();
   renderMeButton();
   render();
   loadTabData(state.tab);
+}
+
+/** 관리자 탭은 관리자 모드일 때만 내비게이션에 나타납니다. */
+function syncAdminUi() {
+  const tab = $('#adminTab');
+  if (tab) tab.classList.toggle('hidden', !state.isAdmin);
 }
 function renderMemberPicker() {
   $('#memberPicker').innerHTML = activeMembers().map(m =>
@@ -253,6 +261,7 @@ async function boot() {
     state.categories = data.categories || [];
     state.loans.activeCount = Number((data.stats && data.stats.activeLoans) || 0);
     state.loans.reservedCount = Number((data.stats && data.stats.reservedLoans) || 0);
+    state.isAdmin = !!data.isAdmin;
     if (!state.me) { showMemberSelect(); return; }
     showApp();
   } catch (err) {
@@ -266,6 +275,7 @@ async function boot() {
 function logout(silent) {
   state.token = '';
   state.me = null;
+  state.isAdmin = false;
   state.members = [];
   state.games.items = []; state.needs = []; state.week = null; state.history.data = null; state.rentals = [];
   localStorage.removeItem('fg.token');
@@ -273,6 +283,7 @@ function logout(silent) {
   closeModal();
   if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
   if (!silent) toast('로그아웃했습니다. 입장 화면으로 돌아왔습니다.');
+  syncAdminUi();
   showLogin();
 }
 
@@ -283,7 +294,8 @@ const TAB_TITLES = {
   week: ['이번 주 대여 및 반납', '이번 주에 대여해 줄 게임과 대여받을 게임, 반납할 게임을 모아 봅니다.'],
   rentals: ['내 대여 관리', '받은 게임·빌려준 게임의 상태를 바꾸고 기간을 연장합니다.'],
   history: ['사용 이력', '연·월·주별로 누가 어떤 게임을 썼는지 봅니다.'],
-  settings: ['설정', '입장 코드와 멤버 정보를 관리합니다.']
+  settings: ['설정', '입장 코드와 멤버 정보를 관리합니다.'],
+  admin: ['🛡️ 관리자', '관리자 모드에서만 할 수 있는 일을 모았습니다 — 입장 코드 · 대여 현황 리셋 · 관리자 비밀번호.']
 };
 
 function setTab(tab) {
@@ -291,6 +303,7 @@ function setTab(tab) {
   let sub = '';
   if (tab === 'needs') { sub = 'needs'; tab = 'holds'; }
   if (!TAB_TITLES[tab]) tab = 'holds';
+  if (tab === 'admin' && !state.isAdmin) tab = 'settings';
   state.tab = tab;
   state.holdsView = (tab === 'holds' && sub === 'needs') ? 'needs' : 'table';
   resetLoansView();
@@ -324,6 +337,7 @@ function loadTabData(tab) {
   if (tab === 'rentals') loadRentals();
   if (tab === 'history') loadHistory(state.history.year, state.history.month);
   if (tab === 'settings') loadSettings();
+  if (tab === 'admin') { loadSettings(); loadLoans(); }
 }
 
 function render() {
@@ -335,6 +349,8 @@ function render() {
   if (state.tab === 'rentals') return renderRentals(main);
   if (state.tab === 'history') return renderHistory(main);
   if (state.tab === 'settings') return renderSettings(main);
+  if (state.tab === 'admin' && state.isAdmin) return renderAdmin(main);
+  if (state.tab === 'admin') { state.tab = 'settings'; return renderSettings(main); }
 }
 
 function pageHead(tab, right) {
@@ -398,6 +414,9 @@ function loansTabHtml() {
     box('reserved', '대여 요청', l.reservedCount) +
     box('active', '현재 대여 중', l.activeCount) +
     box('returned', '반납 완료', l.returnedCount) +
+    (state.isAdmin
+      ? '<span class="loan-admin"><button class="btn small danger" data-action="reset-loans" data-scope="all" title="모든 대여 요청·대여 중·반납 완료 기록을 비우고 원소유자 수량으로 돌립니다">🔄 전체 리셋</button></span>'
+      : '') +
   '</div>';
 }
 
@@ -430,7 +449,12 @@ function loanPanelHtml() {
       '<span>대여 요청 ' + (Number(t.reserved) || 0) + ' · 반납 완료 ' + (Number(t.returned) || 0) + '</span>' +
       '<span>게임 ' + (Number(t.games) || 0) + '종 · 수량 ' + (Number(t.qty) || 0) + '개 · 빌려 간 사람 ' + (Number(t.holders) || 0) + '명</span>' +
     '</div>' +
-    '<span class="loan-panel-acts"><button class="btn small tonal" data-action="toggle-loans">← 전체 보기로 돌아가기</button></span>' +
+    '<span class="loan-panel-acts">' +
+      (state.isAdmin && filter !== 'all'
+        ? '<button class="btn small danger" data-action="reset-loans" data-scope="' + filter + '" title="이 목록을 비우고 원소유자 수량으로 돌립니다">이 목록 리셋</button>'
+        : '') +
+      '<button class="btn small tonal" data-action="toggle-loans">← 전체 보기로 돌아가기</button>' +
+    '</span>' +
   '</div>';
   const group = (title, state, rows) => rows.length
     ? '<div class="loan-sub-head"><span class="dot" style="background:' + (LOAN_STATE_COLORS[state] || '#9aa0a6') + '"></span>' + title + ' ' + rows.length + '건</div>' +
@@ -447,10 +471,11 @@ function loanPanelHtml() {
 
 function loanRowHtml(l) {
   const label = allocStateLabel(l.state);
+  const self = !!(l.isSelf || l.relation === 'self');
   const flow = '<span class="loan-flow">' +
       '<span class="loan-who">' + avatar(l.ownerId) + '<b>' + esc(l.ownerName) + ' 님 소유</b></span>' +
       '<span class="loan-arrow">→</span>' +
-      '<span class="loan-who">' + avatar(l.holderId) + '<b>' + esc(l.holderName) + ' 님 · ' + label + '</b></span>' +
+      '<span class="loan-who">' + avatar(l.holderId) + '<b>' + esc(l.holderName) + ' 님' + (self ? ' (내 보유 사용)' : ' · ' + label) + '</b></span>' +
     '</span>';
   const timeLabel = l.state === 'reserved' ? '신청 ' : '변경 ';
   const meta = '<span class="loan-meta">' +
@@ -459,12 +484,13 @@ function loanRowHtml(l) {
       '<span class="loan-due' + (l.overdue ? ' overdue' : '') + '">반납 ' + (l.dueDate ? fmtShort(l.dueDate) : '미정') + '</span>' +
     '</span>';
   const mine = l.relation === 'lent' ? '<span class="badge rental">내가 빌려준 것</span>'
-    : l.relation === 'borrowed' ? '<span class="badge self">내가 빌린 것</span>' : '';
+    : l.relation === 'borrowed' ? '<span class="badge self">내가 빌린 것</span>'
+    : self ? '<span class="badge self">내 보유분</span>' : '';
   const badges = '<span class="loan-badges">' + badge(l.state) +
     (l.extended ? '<span class="badge warn">연장 ' + (Number(l.extendedCount) || 1) + '회</span>' : '') +
     (l.overdue ? badge('overdue') : '') + mine + '</span>';
   const note = l.ownerNote ? '<span class="loan-note">⚠ ' + esc(l.ownerNote) + '</span>' : '';
-  return '<div class="loan-row ' + l.state + (l.relation === 'lent' ? ' lent' : (l.relation === 'borrowed' ? ' borrowed' : '')) + '">' +
+  return '<div class="loan-row ' + l.state + (l.relation === 'lent' ? ' lent' : (l.relation === 'borrowed' ? ' borrowed' : (self ? ' self' : ''))) + '">' +
     '<span class="loan-game"><b>' + esc(l.gameName) + '</b>' +
       (l.category ? '<small>' + esc(l.category) + '</small>' : '') + note + '</span>' +
     flow + meta + badges +
@@ -525,6 +551,7 @@ async function refreshAfterLoanChange() {
       state.loans.reservedCount = Number(b.stats.reservedLoans) || 0;
     }
     if (b && b.members) state.members = b.members;
+    if (b) { state.isAdmin = !!b.isAdmin; syncAdminUi(); }
     paintLoans();
     updateGamesTable();
   } catch (err) {
@@ -670,27 +697,38 @@ function addedLineHtml(item) {
     (who ? ' · 최초 소유자 ' + esc(who) : '') + '</span>';
 }
 
-/** 📍 현 위치 — 지금 대여 중이거나 대여 요청된 건을 게임 이름 아래에 표시 */
+/** 📍 현 위치 — 지금 대여 중이거나 대여 요청된 건을 게임 이름 아래에 표시
+ *  본인 보유분을 자기가 쓰는 건도 같은 줄로: `김선정 님 소유 → 김선정 님 (내 보유 사용)` */
 function whereaboutsHtml(item) {
   const list = item.whereabouts || [];
   if (!list.length) return '';
   return list.map(w => {
-    const parts = [esc(w.ownerName) + ' 소유 ' + w.qty + '개'];
+    const self = !!w.isSelf || w.holderId === w.ownerId;
+    const parts = [];
+    if (!self) parts.push(esc(w.ownerName) + ' 소유');
+    parts.push(w.qty + '개');
     if (w.changedKst || w.whenKst) parts.push('변경 ' + (w.changedKst || w.whenKst));
     if (w.state === 'active') {
       if (w.dueDate) parts.push('반납 ' + fmtShort(w.dueDate));
+      if (self) {
+        return '<span class="where-line active self">📍 현 위치: ' + esc(w.ownerName) + ' 님 소유 → ' + esc(w.holderName) + ' 님 (내 보유 사용) 대여 중 (' + parts.join(' · ') + ')</span>';
+      }
       return '<span class="where-line active">📍 현 위치: ' + esc(w.holderName) + ' 대여 중 (' + parts.join(' · ') + ')</span>';
     }
     if (w.useDate) parts.push('사용 ' + fmtShort(w.useDate));
+    if (self) {
+      return '<span class="where-line self">📍 대여 요청: ' + esc(w.ownerName) + ' 님 소유 → ' + esc(w.holderName) + ' 님 (내 보유 사용) (' + parts.join(' · ') + ')</span>';
+    }
     return '<span class="where-line">📍 대여 요청: ' + esc(w.holderName) + ' (' + parts.join(' · ') + ')</span>';
   }).join('');
 }
 
-/** 내가 내 보유분을 쓰는 건은 이동이 아니라서 따로 한 줄로만 표시 */
+/** 내가 내 보유분을 쓰는 건은 📍 현 위치에 같은 줄로 나오므로, 그 줄이 있으면 따로 적지 않습니다 */
 function selfClaimHtml(item) {
   const meId = state.me ? state.me.id : 0;
   const mine = (item.claims || []).filter(c => c.isSelf && c.memberId === meId);
   if (!mine.length) return '';
+  if ((item.whereabouts || []).some(w => (w.isSelf || w.holderId === w.ownerId) && w.holderId === meId)) return '';
   return '<span class="claim-line">내 사용: ' + claimText(mine) + '</span>';
 }
 
@@ -1754,24 +1792,23 @@ function renderSettings(main) {
   main.innerHTML = pageHead('settings') +
     '<div class="grid-2">' +
       '<div class="card">' +
-        '<div class="card-head"><h3>입장 코드 변경</h3><span class="small muted">' + (s && s.customEntryCode ? '바뀐 코드 사용 중' : '기본 코드 1234 사용 중') + '</span></div>' +
-        '<form id="codeForm">' +
-          '<div class="form-row"><label for="curCode">지금 입장 코드</label><input class="input" id="curCode" type="password" autocomplete="current-password" required></div>' +
-          '<div class="form-2">' +
-            '<div class="form-row"><label for="newCode">새 코드 (4~12자)</label><input class="input" id="newCode" type="password" autocomplete="new-password" required></div>' +
-            '<div class="form-row"><label for="newCode2">새 코드 확인</label><input class="input" id="newCode2" type="password" autocomplete="new-password" required></div>' +
-          '</div>' +
-          '<div class="form-actions"><button class="btn filled" type="submit">코드 바꾸기</button></div>' +
-        '</form>' +
-        '<p class="small muted" style="margin-top:10px">함께 쓰는 공통 코드입니다. 바꾸면 다음 입장부터 새 코드가 필요합니다.</p>' +
-      '</div>' +
-      '<div class="card">' +
         '<div class="card-head"><h3>본인 전환</h3><span class="small muted">지금: ' + esc(state.me.name) + '</span></div>' +
         '<div class="member-picker" style="justify-content:flex-start;margin:4px 0 0">' +
           activeMembers().map(m => '<button class="member-card" style="width:104px;padding:12px 8px" data-action="switch-member" data-id="' + m.id + '">' +
             '<span class="avatar" style="background:' + esc(m.color) + '">' + esc(initial(m.name)) + '</span><b>' + esc(m.name) + '</b>' +
             '<small>보유 ' + ((st.memberTotals && st.memberTotals[m.id]) || 0) + '개</small></button>').join('') +
         '</div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-head"><h3>🛡️ 관리자 모드</h3><span class="small muted">' + (state.isAdmin ? '관리자 모드 사용 중' : '관리자 전용') + '</span></div>' +
+        (state.isAdmin
+          ? '<p class="small muted">입장 코드 변경·대여 현황 리셋은 상단 <b>🛡️ 관리자</b> 탭에서 합니다.</p>' +
+            '<div class="form-actions">' +
+              '<button class="btn filled" data-action="tab" data-tab="admin">🛡️ 관리자 탭 열기</button>' +
+              '<button class="btn text" data-action="admin-exit">관리자 모드 종료</button>' +
+            '</div>'
+          : '<p class="small muted">관리자 비밀번호를 한 번 더 입력하면 입장 코드 변경·대여 현황 리셋이 열립니다. 일반 멤버에게는 보이지 않습니다.</p>' +
+            '<div class="form-actions"><button class="btn filled" data-action="admin-open">🛡️ 관리자 모드 켜기</button></div>') +
       '</div>' +
     '</div>' +
     memberAdminHtml() +
@@ -1791,8 +1828,133 @@ function renderSettings(main) {
       '<div class="card-head"><h3>입장</h3></div>' +
       '<button class="btn" data-action="logout">입장 화면으로 돌아가기</button>' +
     '</div>';
+}
+
+/* =====================================================================
+   🛡️ 관리자 — 관리자 모드에서만 보이는 탭
+   ===================================================================== */
+function resetScopeButtonsHtml() {
+  const l = state.loans || {};
+  const btn = (scope, label, n, extra) =>
+    '<button class="btn ' + (scope === 'all' ? 'danger' : 'tonal') + '" data-action="reset-loans" data-scope="' + scope + '">' +
+      label + ' <span class="badge">' + (Number(n) || 0) + '건</span></button>';
+  return '<div class="reset-row">' +
+    btn('reserved', '대여 요청 리셋', l.reservedCount) +
+    btn('active', '현재 대여 중 리셋', l.activeCount) +
+    btn('returned', '반납 완료 리셋', l.returnedCount) +
+    btn('all', '🔄 전체 리셋', (Number(l.reservedCount) || 0) + (Number(l.activeCount) || 0) + (Number(l.returnedCount) || 0)) +
+  '</div>';
+}
+
+function renderAdmin(main) {
+  const s = state.settings || {};
+  main.innerHTML = pageHead('admin',
+      '<button class="btn tonal" data-action="tab" data-tab="holds">← 전체 보유 게임 현황</button>') +
+    '<div class="admin-on">🛡️ 관리자 모드 사용 중 — 이 화면은 관리자에게만 보입니다.</div>' +
+    '<div class="grid-2">' +
+      '<div class="card">' +
+        '<div class="card-head"><h3>입장 코드 변경</h3><span class="small muted">' + (s.customEntryCode ? '바뀐 코드 사용 중' : '기본 코드 1234 사용 중') + '</span></div>' +
+        '<form id="codeForm">' +
+          '<div class="form-row"><label for="curCode">지금 입장 코드</label><input class="input" id="curCode" type="password" autocomplete="current-password" required></div>' +
+          '<div class="form-2">' +
+            '<div class="form-row"><label for="newCode">새 코드 (4~12자)</label><input class="input" id="newCode" type="password" autocomplete="new-password" required></div>' +
+            '<div class="form-row"><label for="newCode2">새 코드 확인</label><input class="input" id="newCode2" type="password" autocomplete="new-password" required></div>' +
+          '</div>' +
+          '<div class="form-actions"><button class="btn filled" type="submit">코드 바꾸기</button></div>' +
+        '</form>' +
+        '<p class="small muted" style="margin-top:10px">함께 쓰는 공통 코드입니다. 바뀌면 다음 입장부터 새 코드가 필요합니다.</p>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-head"><h3>관리자 비밀번호 변경</h3><span class="small muted">' + (s.customAdminCode ? '바뀐 비밀번호 사용 중' : '기본 비밀번호 1234 사용 중') + '</span></div>' +
+        '<form id="adminPwForm">' +
+          '<div class="form-row"><label for="adminCurPw">지금 관리자 비밀번호</label><input class="input" id="adminCurPw" type="password" autocomplete="current-password" required></div>' +
+          '<div class="form-2">' +
+            '<div class="form-row"><label for="adminNewPw">새 비밀번호 (4~12자)</label><input class="input" id="adminNewPw" type="password" autocomplete="new-password" required></div>' +
+            '<div class="form-row"><label for="adminNewPw2">새 비밀번호 확인</label><input class="input" id="adminNewPw2" type="password" autocomplete="new-password" required></div>' +
+          '</div>' +
+          '<div class="form-actions"><button class="btn filled" type="submit">비밀번호 바꾸기</button></div>' +
+        '</form>' +
+        '<div class="form-actions" style="margin-top:14px"><button class="btn text" data-action="admin-exit">관리자 모드 종료</button></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card" style="margin-top:16px">' +
+      '<div class="card-head"><h3>대여 현황 리셋</h3><span class="small muted">원소유자 수량으로 원복</span></div>' +
+      resetScopeButtonsHtml() +
+      '<p class="small muted" style="margin:12px 0 0">누르면 확인창 뒤에 그 상태의 대여 내역을 비우고, 원소유자의 가용 수량을 원래대로 돌립니다. ' +
+        '<b>보유 수량·게임 목록·시트 과거 이력은 그대로 남습니다.</b> 전체 리셋은 대여 요청·대여 중·반납 완료를 모두 비웁니다.</p>' +
+    '</div>';
   const form = $('#codeForm');
   if (form) form.addEventListener('submit', onChangeCode);
+  const pw = $('#adminPwForm');
+  if (pw) pw.addEventListener('submit', onAdminPassword);
+}
+
+/** 설정 → 🛡️ 관리자 모드 — 비밀번호를 한 번 더 받습니다 */
+function openAdminModal() {
+  openModal(
+    '<div class="modal-head"><h2>🛡️ 관리자 모드</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<form id="adminEnterForm"><div class="modal-body">' +
+      '<p class="small muted" style="margin:0 0 10px">관리자 비밀번호를 입력하면 상단에 <b>🛡️ 관리자</b> 탭이 생깁니다. (입장 코드와 다른 비밀번호입니다)</p>' +
+      '<div class="form-row"><label for="adminPw">관리자 비밀번호</label><input class="input" id="adminPw" type="password" autocomplete="current-password" required></div>' +
+    '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button>' +
+      '<button class="btn filled" type="submit">관리자 모드 켜기</button></div></form>'
+  );
+  const input = $('#adminPw');
+  if (input) input.focus();
+}
+
+/** 관리자 토큰으로 바꾸고 화면 전체를 다시 그립니다. */
+async function applyAdminToken(token, isAdmin, message) {
+  if (token) {
+    state.token = token;
+    localStorage.setItem('fg.token', token);
+  }
+  state.isAdmin = !!isAdmin;
+  try {
+    const b = await api('bootstrap');
+    state.me = b.me; state.members = b.members || []; state.stats = b.stats;
+    state.categories = b.categories || []; state.isAdmin = !!b.isAdmin;
+    state.loans.activeCount = Number((b.stats && b.stats.activeLoans) || 0);
+    state.loans.reservedCount = Number((b.stats && b.stats.reservedLoans) || 0);
+  } catch (err) { /* 토큰은 이미 바뀌었습니다 — 새로고침하면 반영됩니다. */ }
+  syncAdminUi();
+  if (!state.isAdmin && state.tab === 'admin') state.tab = 'settings';
+  render();
+  loadTabData(state.tab);
+  if (message) toast(message, 'success');
+}
+
+async function onAdminPassword(ev) {
+  ev.preventDefault();
+  const currentPassword = $('#adminCurPw').value.trim();
+  const newPassword = $('#adminNewPw').value.trim();
+  const newPasswordConfirm = $('#adminNewPw2').value.trim();
+  if (newPassword !== newPasswordConfirm) { toast('새 비밀번호 확인이 일치하지 않습니다.', 'error'); return; }
+  try {
+    const data = await api('admin/password', { method: 'POST', body: { currentPassword, newPassword, newPasswordConfirm } });
+    toast(data.message || '관리자 비밀번호를 바꿨습니다.', 'success');
+    $('#adminCurPw').value = ''; $('#adminNewPw').value = ''; $('#adminNewPw2').value = '';
+    loadSettings();
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+/** 대여 현황 리셋 — 확인창을 거쳐 실행하고 화면 숫자를 바로 갱신합니다. */
+const RESET_CONFIRM = {
+  all: '모든 대여 요청 · 현재 대여 중 · 반납 완료 내역을 초기화하고 원소유자 수량으로 원복할까요?\n(보유 수량 · 게임 목록 · 시트 과거 이력은 그대로 둡니다.)',
+  reserved: '대여 요청 내역을 초기화하고 원소유자 수량으로 원복할까요?',
+  active: '현재 대여 중 내역을 초기화하고 원소유자 수량으로 원복할까요?',
+  returned: '반납 완료 내역을 초기화할까요? (수량은 이미 원복된 상태입니다)'
+};
+async function runResetLoans(scope) {
+  const target = scope || 'all';
+  if (!confirm(RESET_CONFIRM[target] || RESET_CONFIRM.all)) return;
+  try {
+    const data = await api('reset-loans', { method: 'POST', body: { scope: target } });
+    const label = data.label || '대여';
+    toast(label + ' 리셋 — ' + (Number(data.removedAllocations) || 0) + '건을 비우고 원소유자 수량으로 돌렸습니다.', 'success');
+    await refreshAfterLoanChange();
+    if (state.tab === 'admin') { await loadLoans(); render(); }
+  } catch (err) { toast(err.message, 'error'); }
 }
 
 async function loadSettings() {
@@ -1855,6 +2017,15 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'tab') { closeModal(); setTab(el.dataset.tab); return; }
   if (action === 'logout') { logout(); return; }
+  if (action === 'admin-open') { openAdminModal(); return; }
+  if (action === 'admin-exit') {
+    try {
+      const data = await api('admin/exit', { method: 'POST' });
+      await applyAdminToken(data.token, false, '관리자 모드를 종료했습니다.');
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (action === 'reset-loans') { await runResetLoans(el.dataset.scope || 'all'); return; }
   if (action === 'shortage') {
     openShortageModal({
       gameId: el.dataset.game,
@@ -2299,6 +2470,17 @@ document.addEventListener('submit', async (ev) => {
       toast(editMode ? '반납 메모를 저장했습니다.'
         : (data.note ? '반납 완료 — 특이사항도 기록했습니다.' : '반납 완료 — 가용 수량이 바로 복구되었습니다.'), 'success');
       reloadNeedsViews(); await refreshAfterLoanChange();
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (form.id === 'adminEnterForm') {
+    ev.preventDefault();
+    const password = ($('#adminPw') && $('#adminPw').value || '').trim();
+    if (!password) { toast('관리자 비밀번호를 입력해 주세요.', 'error'); return; }
+    try {
+      const data = await api('admin/enter', { method: 'POST', body: { password } });
+      closeModal();
+      applyAdminToken(data.token, true, '관리자 모드로 바꿨습니다. 상단에 🛡️ 관리자 탭이 생겼습니다.');
     } catch (err) { toast(err.message, 'error'); }
     return;
   }

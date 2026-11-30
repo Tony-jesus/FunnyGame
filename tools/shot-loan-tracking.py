@@ -96,5 +96,18 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT / 'fg_loan_tracking_rentals.png'))
     print('저장: downloads/fg_loan_tracking_rentals.png')
 
+    # 모바일(아이폰 폭) — 표를 좌우로 넘겨 봐도 +N 대여 중 · 가용이 보이는지
+    page.set_viewport_size({'width': 390, 'height': 844})
+    page.click('#tabbar .tab[data-tab="holds"]')
+    page.wait_for_selector('#gameSearch', timeout=20000)
+    page.wait_for_timeout(1800)
+    page.fill('#gameSearch', GAME)
+    page.wait_for_timeout(2600)
+    # 표를 오른쪽으로 넘겨 대여자(선정)·원소유자(세현) 칸까지 (모바일은 표가 좌우로 스크롤됩니다)
+    page.evaluate("() => { const w = document.querySelector('.table-wrap'); if (w) w.scrollLeft = w.scrollWidth; }")
+    page.wait_for_timeout(800)
+    page.screenshot(path=str(OUT / 'fg_loan_tracking_mobile.png'), full_page=True)
+    print('저장: downloads/fg_loan_tracking_mobile.png')
+
     print('페이지 오류:', errors or '없음')
     browser.close()

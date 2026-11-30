@@ -28,12 +28,14 @@ export async function onRequestGet(context) {
             rm.name AS requester_name, rm.short_name AS requester_short, rm.color AS requester_color,
             a.provider_member_id AS provider_id,
             pm.name AS provider_name, pm.short_name AS provider_short, pm.color AS provider_color,
-            g.id AS game_id, g.name AS game_name, g.category, g.kind
+            g.id AS game_id, g.name AS game_name, g.category, g.kind,
+            gn.note AS owner_note
        FROM allocations a
        JOIN needs n ON n.id = a.need_id
        JOIN games g ON g.id = n.game_id
        JOIN members rm ON rm.id = n.member_id
        JOIN members pm ON pm.id = a.provider_member_id
+       LEFT JOIN game_notes gn ON gn.game_id = n.game_id AND gn.member_id = a.provider_member_id AND gn.status = 'open'
       WHERE a.state IN ('reserved', 'active') AND n.status <> 'cancelled'`
   ).all();
 
@@ -57,7 +59,12 @@ export async function onRequestGet(context) {
       useDate: r.use_date,
       dueDate: r.due_date,
       extendedCount: Number(r.extended_count) || 0,
-      memo: r.memo || ''
+      memo: r.memo || '',
+      ownerNote: r.owner_note || '',
+      ownerName: r.provider_name,
+      ownerColor: r.provider_color,
+      targetName: r.requester_name,
+      targetColor: r.requester_color
     };
 
     // 이번 주에 주고받는 것

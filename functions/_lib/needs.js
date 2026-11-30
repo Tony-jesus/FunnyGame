@@ -6,6 +6,7 @@
  *                    reserved/active 에서 cancelled(취소)
  */
 import { availableQty, listMembers } from './db.js';
+import { listGameNotes, noteFor } from './notes.js';
 
 export const ALLOC_STATES = ['reserved', 'active', 'returned', 'cancelled'];
 
@@ -59,6 +60,7 @@ export async function needDetail(db, needId, options) {
     id: a.id,
     providerId: a.provider_member_id,
     providerName: a.provider_name,
+    ownerName: a.provider_name,
     qty: Number(a.qty) || 0,
     state: a.state,
     dueDate: a.due_date,
@@ -98,6 +100,7 @@ export async function needDetail(db, needId, options) {
   if (opts.withCandidates && remaining > 0 && need.status !== 'cancelled') {
     detail.candidates = await candidatesFor(db, need);
   }
+  detail.gameNotes = await listGameNotes(db, need.game_id, 'open');
   return detail;
 }
 
@@ -106,8 +109,9 @@ export async function candidatesFor(db, need) {
   const members = await listMembers(db);
   const out = [];
   for (const m of members) {
-    if (m.id === need.member_id) continue;
+    if (m.id === need.member_id || !m.active) continue;
     const info = await availableQty(db, m.id, need.game_id, need.use_date);
+    const note = await noteFor(db, need.game_id, m.id);
     out.push({
       memberId: m.id,
       name: m.name,
@@ -115,7 +119,9 @@ export async function candidatesFor(db, need) {
       color: m.color,
       holding: info.qty,
       busy: info.busy,
-      available: info.available
+      available: info.available,
+      note: note && note.status === 'open' ? note.note : '',
+      noteUpdatedAt: note ? note.updatedAt : null
     });
   }
   out.sort((a, b) => b.available - a.available || a.memberId - b.memberId);

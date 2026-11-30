@@ -47,6 +47,7 @@ export async function onRequestPost(context) {
   if (body.memberId !== undefined && body.memberId !== null && body.memberId !== '') {
     member = await getMember(db, Number(body.memberId));
     if (!member) return fail('없는 멤버입니다.', 400);
+    if (!member.active) return fail('비활성화된 멤버입니다. 다른 멤버를 골라 주세요.', 400);
   }
 
   const token = await createSessionToken(secret, member ? member.id : null);

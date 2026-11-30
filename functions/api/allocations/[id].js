@@ -9,6 +9,7 @@
 import { openDb } from '../../_lib/db.js';
 import { requireMember } from '../../_lib/session.js';
 import { getAllocation, recomputeNeedStatus } from '../../_lib/needs.js';
+import { recordReturnNote } from '../../_lib/notes.js';
 import { json, fail, readJson, isValidDate, todayKst, cleanText } from '../../_lib/http.js';
 
 function idOf(context) {
@@ -67,10 +68,15 @@ export async function onRequestPatch(context) {
     if (row.state !== 'reserved' && row.state !== 'active') {
       return fail('이미 반납되었거나 취소된 건입니다.', 409, { state: row.state });
     }
+    const returnMemo = cleanText(body.memo, 200);
     await db.prepare(
       "UPDATE allocations SET state = 'returned', returned_at = ?, updated_at = ?, memo = ? WHERE id = ?"
-    ).bind(today, now, body.memo ? withMemo(row.memo, today + ' 반납: ' + cleanText(body.memo, 120)) : row.memo, id).run();
-    return json({ ok: true, allocation: await getAllocation(db, id), availabilityRestored: true });
+    ).bind(today, now, returnMemo ? withMemo(row.memo, today + ' 반납: ' + returnMemo) : row.memo, id).run();
+    // 반납 메모는 게임 주인(빌려준 사람)의 특이사항으로도 자동 기록
+    const savedNote = returnMemo
+      ? await recordReturnNote(db, { gameId: row.game_id, memberId: row.provider_member_id, note: returnMemo, allocationId: id })
+      : null;
+    return json({ ok: true, allocation: await getAllocation(db, id), availabilityRestored: true, note: savedNote });
   }
 
   if (action === 'extend') {

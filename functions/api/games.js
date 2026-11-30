@@ -3,6 +3,7 @@
  * POST /api/games — 새 게임(또는 기타 물품) 추가 + 내 보유 수량 설정
  */
 import { openDb, listMembers, busyMap, availableQty } from '../_lib/db.js';
+import { notesForGames } from '../_lib/notes.js';
 import { requireMember } from '../_lib/session.js';
 import { json, fail, readJson, cleanText, todayKst, isValidDate, clampInt } from '../_lib/http.js';
 
@@ -71,6 +72,7 @@ export async function onRequestGet(context) {
     }
   }
   const busy = await busyMap(db, date, ids);
+  const noteMap = await notesForGames(db, ids);
   const members = await listMembers(db);
 
   const items = games.map(g => {
@@ -82,7 +84,7 @@ export async function onRequestGet(context) {
       const used = busy.get(g.id + ':' + m.id) || 0;
       qtyBy[m.id] = qty;
       availableBy[m.id] = Math.max(0, qty - used);
-      totalQty += qty;
+      if (m.active) totalQty += qty;
     }
     return {
       id: g.id,
@@ -93,7 +95,11 @@ export async function onRequestGet(context) {
       qty: qtyBy,
       available: availableBy,
       totalQty,
-      myAvailable: availableBy[auth.session.memberId] || 0
+      myAvailable: availableBy[auth.session.memberId] || 0,
+      notes: (noteMap.get(g.id) || []).map(n => ({
+        id: n.id, memberId: n.memberId, memberName: n.memberName, color: n.memberColor,
+        note: n.note, updatedAt: n.updatedAt
+      }))
     };
   });
 

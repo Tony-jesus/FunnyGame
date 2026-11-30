@@ -43,7 +43,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(1600)
     assert page.query_selector('.modal') is None, '모달이 닫혀야 함'
     need_text = page.inner_text('#needList')
-    assert '수량 채움' in need_text, need_text
+    assert '수량 채움' in need_text and '님 소유' in need_text and '→' in need_text, need_text
     step('선택한 사람(최세현)에게 1개 매칭 → 수량 채움')
 
     # 대여 관리 — 받았어요 → 연장 → 반납
@@ -54,7 +54,8 @@ with sync_playwright() as p:
     page.click(row_sel + ' [data-action="alloc-activate"]')
     page.wait_for_timeout(1200)
     assert '대여 중' in page.inner_text(row_sel), page.inner_text(row_sel)
-    step('받았어요 → 대여 중')
+    assert '님 소유' in page.inner_text(row_sel), page.inner_text(row_sel)
+    step('받았어요 → 대여 중 (소유자 표시)')
 
     page.click(row_sel + ' [data-action="alloc-extend"]')
     page.wait_for_selector('#extDate', timeout=6000)
@@ -65,14 +66,20 @@ with sync_playwright() as p:
     step('기간 연장 → 연장 1회')
 
     page.click(row_sel + ' [data-action="alloc-return"]')
-    page.wait_for_timeout(1200)
+    page.wait_for_selector('#returnMemo', timeout=6000)
+    page.fill('#returnMemo', '이상 없음')
+    page.click('#returnForm button[type=submit]')
+    page.wait_for_timeout(1400)
     assert '반납 완료' in page.inner_text(row_sel), page.inner_text(row_sel)
     step('반납 완료 → 가용 수량 복구')
 
     # 이번 주 모임
     page.click('#tabbar .tab[data-tab="week"]')
     page.wait_for_timeout(1200)
-    assert '이번 주 모임' in page.inner_text('#main')
+    week_text = page.inner_text('#main')
+    assert '이번 주 모임' in week_text
+    if '받을 게임이 없습니다' not in week_text:
+        assert '님 소유' in week_text and '→' in week_text, week_text[:300]
     step('이번 주 모임 화면 표시')
 
     # 이력 — 월별 상세

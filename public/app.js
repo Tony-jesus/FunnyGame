@@ -56,6 +56,7 @@ function esc(s) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
+function activeMembers() { return state.members.filter(m => m.active !== 0); }
 function memberById(id) { return state.members.find(m => m.id === Number(id)) || null; }
 function memberName(id) { const m = memberById(id); return m ? m.name : '?'; }
 function memberColor(id) { const m = memberById(id); return m ? (m.color || '#1a73e8') : '#1a73e8'; }
@@ -125,7 +126,7 @@ function showApp() {
   loadTabData(state.tab);
 }
 function renderMemberPicker() {
-  $('#memberPicker').innerHTML = state.members.map(m =>
+  $('#memberPicker').innerHTML = activeMembers().map(m =>
     '<button class="member-card" data-action="pick-member" data-id="' + m.id + '">' +
       '<span class="avatar lg" style="background:' + esc(m.color || '#1a73e8') + '">' + esc(initial(m.name)) + '</span>' +
       '<b>' + esc(m.name) + '</b><small>' + (state.stats && state.stats.memberTotals ? (state.stats.memberTotals[m.id] || 0) + '개 보유' : '') + '</small>' +
@@ -137,7 +138,7 @@ function renderMeButton() {
   $('#meAvatar').textContent = initial(state.me.name);
   $('#meAvatar').style.background = state.me.color || '#1a73e8';
   $('#meName').textContent = state.me.name;
-  $('#meMenuMembers').innerHTML = state.members.map(m =>
+  $('#meMenuMembers').innerHTML = activeMembers().map(m =>
     '<button class="member-row ' + (m.id === state.me.id ? 'current' : '') + '" data-action="switch-member" data-id="' + m.id + '">' +
       '<span class="avatar" style="background:' + esc(m.color || '#1a73e8') + '">' + esc(initial(m.name)) + '</span>' +
       '<span>' + esc(m.name) + '</span>' +
@@ -173,12 +174,12 @@ function logout(silent) {
 
 /* ---------------- 탭 ---------------- */
 const TAB_TITLES = {
-  holds: ['보유 게임', '5명의 보유 수량과 실시간 가용 수량을 한눈에 봅니다.'],
+  holds: ['보유 게임', '멤버들의 보유 수량과 실시간 가용 수량을 한눈에 봅니다.'],
   needs: ['필요 신청 · 매칭', '필요한 게임과 수량을 올리면 내 보유분부터 차감하고, 부족한 만큼 다른 사람에게 받습니다.'],
   week: ['이번 주 모임', '이번 주에 주고받을 게임과 반납할 게임을 모아 봅니다.'],
   rentals: ['대여 관리', '받은 게임·빌려준 게임의 상태를 바꾸고 기간을 연장합니다.'],
   history: ['사용 이력', '연·월·주별로 누가 어떤 게임을 썼는지 봅니다.'],
-  settings: ['설정', '입장 코드와 본인 정보를 관리합니다.']
+  settings: ['설정', '입장 코드와 멤버 정보를 관리합니다.']
 };
 
 function setTab(tab) {
@@ -224,6 +225,7 @@ function pageHead(tab, right) {
 function renderHolds(main) {
   const g = state.games;
   main.innerHTML = pageHead('holds',
+      '<button class="btn" data-action="bulk-open">텍스트로 일괄 등록</button>' +
       '<button class="btn" data-action="add-game">＋ 게임 추가</button>') +
     '<div class="hero-search"><div class="searchbar">' +
       '<svg class="ico" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5Zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"/></svg>' +
@@ -245,7 +247,7 @@ function renderHolds(main) {
     '</div>' +
     '<div class="table-wrap"><table class="grid"><thead><tr>' +
       '<th class="name">게임</th>' +
-      state.members.map(m => '<th class="' + (m.id === state.me.id ? 'mine' : '') + '"><span class="mhead"><i class="dot" style="background:' + esc(m.color) + '"></i>' + esc(m.shortName || m.name) + '</span></th>').join('') +
+      activeMembers().map(m => '<th class="' + (m.id === state.me.id ? 'mine' : '') + '"><span class="mhead"><i class="dot" style="background:' + esc(m.color) + '"></i>' + esc(m.shortName || m.name) + '</span></th>').join('') +
       '<th>합계</th><th>필요</th>' +
     '</tr></thead><tbody id="gamesTbody">' + gamesRows() + '</tbody></table></div>' +
     '<div class="pager" id="gamesPager">' + gamesPager() + '</div>';
@@ -267,7 +269,7 @@ function holdStats() {
   const s = state.stats;
   if (!s) return '';
   return '<div class="stat"><b>' + s.items + '종</b><span>게임 ' + s.games + ' · 기타 ' + s.etc + '</span></div>' +
-    '<div class="stat"><b>' + s.totalQty.toLocaleString() + '개</b><span>5명 보유 합계</span></div>' +
+    '<div class="stat"><b>' + s.totalQty.toLocaleString() + '개</b><span>전체 보유 합계</span></div>' +
     '<div class="stat"><b>' + ((s.memberTotals[state.me.id] || 0)) + '개</b><span>' + esc(state.me.name) + ' 보유</span></div>';
 }
 
@@ -277,7 +279,7 @@ function gamesRows() {
     return '<tr><td colspan="8"><div class="empty"><div class="big">🔍</div><b>조건에 맞는 게임이 없습니다.</b><br>다른 검색어나 분류를 골라 보세요.</div></td></tr>';
   }
   return g.items.map(item => {
-    const cells = state.members.map(m => {
+    const cells = activeMembers().map(m => {
       const qty = item.qty[m.id] || 0;
       const avail = item.available[m.id] || 0;
       const mine = m.id === state.me.id;
@@ -291,8 +293,12 @@ function gamesRows() {
       return '<td><span class="qty ' + (qty ? '' : 'zero') + '">' + qty + '</span>' + availLine + '</td>';
     }).join('');
     const cat = [item.category, item.subcategory].filter(Boolean).join(' · ') || (item.kind === 'etc' ? '기타 물품' : '미분류');
+    const notes = item.notes || [];
+    const noteHtml = notes.length
+      ? '<button class="note-chip" data-action="open-notes" data-id="' + item.id + '" data-name="' + esc(item.name) + '" title="특이사항 보기">⚠ ' + esc(notes[0].note.slice(0, 20)) + (notes[0].note.length > 20 ? '…' : '') + ' <span>' + esc(notes[0].memberName) + (notes.length > 1 ? ' +' + (notes.length - 1) : '') + '</span></button>'
+      : '';
     return '<tr>' +
-      '<td class="name">' + esc(item.name) + '<span class="cat">' + esc(cat) + '</span></td>' +
+      '<td class="name">' + esc(item.name) + noteHtml + '<span class="cat">' + esc(cat) + '</span></td>' +
       cells +
       '<td><span class="qty">' + item.totalQty + '</span></td>' +
       '<td><button class="btn xs tonal" data-action="need-game" data-id="' + item.id + '" data-name="' + esc(item.name) + '">신청</button></td>' +
@@ -445,9 +451,11 @@ function needListHtml() {
 
 function allocRow(need, a) {
   const acts = [];
+  const meName = state.me ? state.me.name : '';
   if (a.isSelf) {
-    return '<div class="alloc-row"><span class="who">' + avatar(need.memberId) + '내 보유분</span><span class="badge self">사용</span>' +
-      '<span class="muted">' + a.qty + '개 · ' + fmtDate(a.dueDate || need.useDate) + '까지</span></div>';
+    return '<div class="alloc-row"><span class="who">' + avatar(need.memberId) + esc(need.memberName) + ' 님 소유</span><span class="badge self">내 보유분</span>' +
+      '<span class="muted">' + a.qty + '개 · ' + fmtDate(a.dueDate || need.useDate) + '까지</span>' +
+      '<span class="dir">→ ' + esc(meName) + ' 님이 사용</span></div>';
   }
   if (a.state === 'reserved') {
     acts.push('<button class="btn xs tonal" data-action="alloc-activate" data-id="' + a.id + '">받았어요</button>');
@@ -459,9 +467,10 @@ function allocRow(need, a) {
   }
   const overdue = a.dueDate && a.dueDate < todayISO() && (a.state === 'reserved' || a.state === 'active');
   return '<div class="alloc-row">' +
-    '<span class="who">' + avatar(a.providerId) + esc(a.providerName) + '</span>' +
+    '<span class="who">' + avatar(a.providerId) + esc(a.ownerName || a.providerName) + ' 님 소유</span>' +
     badge(a.state) + (overdue ? badge('overdue') : '') +
     '<span class="muted">' + a.qty + '개 · ' + fmtDate(a.dueDate) + (a.extendedCount ? ' · 연장 ' + a.extendedCount + '회' : '') + '</span>' +
+    '<span class="dir">→ ' + esc(meName) + ' 님께 전달</span>' +
     '<span class="spacer"></span><span class="acts">' + acts.join('') + '</span></div>';
 }
 
@@ -561,7 +570,8 @@ async function openMatchStep(need, candidates, selfUsed, shortage) {
     return '<label class="cand' + (picked > 0 ? ' selected' : '') + '" data-cand="' + c.memberId + '">' +
       '<input type="checkbox" data-cand-check="' + c.memberId + '" ' + (picked > 0 ? 'checked' : '') + (max > 0 ? '' : ' disabled') + '>' +
       avatar(c.memberId) +
-      '<span class="info"><b>' + esc(c.name) + '</b><small>보유 ' + c.holding + '개 · 여유 ' + c.available + '개</small></span>' +
+      '<span class="info"><b>' + esc(c.name) + ' 님 소유</b><small>보유 ' + c.holding + '개 · 여유 ' + c.available + '개</small>' +
+        (c.note ? '<small class="note-line">⚠ ' + esc(c.note) + '</small>' : '') + '</span>' +
       '<input class="qty-input" type="number" min="0" max="' + max + '" value="' + picked + '" data-cand-qty="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
     '</label>';
   }).join('');
@@ -599,6 +609,80 @@ function openExtend(allocationId, currentDue) {
   );
 }
 
+/* ---------------- 반납 · 특이사항 ---------------- */
+function findAnyAllocation(id) {
+  const fromNeeds = state.needs.flatMap(n => (n.allocations || []).map(a => Object.assign({ gameName: n.gameName }, a)));
+  return fromNeeds.find(a => a.id === Number(id)) || state.rentals.find(a => a.id === Number(id)) || null;
+}
+
+function openReturnModal(id) {
+  const a = findAnyAllocation(id);
+  const ownerNote = a && a.ownerNote ? '<div class="note-inline" style="margin-bottom:10px">⚠ ' + esc(a.ownerNote) + '</div>' : '';
+  openModal(
+    '<div class="modal-head"><h2>반납 완료</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<form id="returnForm" data-id="' + id + '"><div class="modal-body">' +
+      (a ? '<div class="summary-line"><b>' + esc(a.ownerName || a.providerName || '') + ' 님 소유</b> · ' + esc(a.gameName || '') + ' (' + a.qty + '개) → ' + esc(a.ownerName || a.providerName || '') + ' 님께 반납</div>' : '') +
+      ownerNote +
+      '<div class="form-row"><label for="returnMemo">부속품 · 특이사항 (선택)</label>' +
+        '<textarea class="input" id="returnMemo" rows="3" maxlength="200" placeholder="예: 주사위 1개 분실 / 카드 상태 양호 / 이상 없음"></textarea></div>' +
+      '<div class="chips"><button type="button" class="chip" data-action="fill-return" data-text="이상 없음">이상 없음</button>' +
+        '<button type="button" class="chip" data-action="fill-return" data-text="부속품 확인 필요">부속품 확인 필요</button>' +
+        '<button type="button" class="chip" data-action="fill-return" data-text="">지우기</button></div>' +
+      '<p class="small muted" style="margin:10px 0 0">적은 내용은 빌려준 분의 이 게임 특이사항으로도 기록되어, 다음에 빌릴 때 ⚠ 배지로 보입니다.</p>' +
+    '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button>' +
+      '<button class="btn filled" type="submit">반납 완료</button></div></form>'
+  );
+}
+
+async function openNotes(gameId, gameName) {
+  try {
+    const data = await api('game-notes?gameId=' + gameId);
+    state.notesData = { game: data.game, notes: data.notes || [] };
+    renderNotesModal();
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+function renderNotesModal() {
+  const d = state.notesData;
+  if (!d) return;
+  const rows = (d.notes || []).length
+    ? d.notes.map(n => '<div class="note-row ' + (n.status === 'resolved' ? 'resolved' : '') + '">' +
+        avatar(n.memberId) +
+        '<div class="note-main"><b>' + esc(n.memberName) + '</b> ' +
+          (n.status === 'resolved' ? badge('matched', '해결됨') : badge('overdue', '주의')) +
+          ' <span class="tiny muted">' + esc(String(n.updatedAt || '').slice(0, 10)) + '</span>' +
+          '<p>' + esc(n.note) + '</p></div>' +
+        '<span class="acts">' +
+          '<button class="btn xs text" data-action="note-edit" data-id="' + n.id + '">수정</button>' +
+          '<button class="btn xs text" data-action="note-resolve" data-id="' + n.id + '" data-status="' + n.status + '">' + (n.status === 'resolved' ? '다시 열기' : '해결') + '</button>' +
+          '<button class="btn xs text danger" data-action="note-delete" data-id="' + n.id + '">삭제</button>' +
+        '</span></div>').join('')
+    : '<div class="empty" style="padding:20px">아직 기록된 특이사항이 없습니다.</div>';
+
+  const ownerOptions = activeMembers().map(m => '<option value="' + m.id + '">' + esc(m.name) + '</option>').join('');
+  openModal(
+    '<div class="modal-head"><h2>⚠ ' + esc(d.game.name) + ' 특이사항</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<div class="modal-body">' +
+      '<div class="note-list">' + rows + '</div>' +
+      '<div class="note-add"><p class="section-title" style="margin:14px 0 8px">특이사항 추가 · 수정</p>' +
+        '<div class="form-2"><div class="form-row"><label for="noteOwner">누구의 게임</label><select class="input" id="noteOwner">' + ownerOptions + '</select></div>' +
+        '<div class="form-row"><label for="noteText">내용</label><input class="input" id="noteText" maxlength="200" placeholder="예: 주사위 1개 분실"></div></div>' +
+        '<div class="form-actions"><button class="btn tonal" data-action="note-add" data-game="' + d.game.id + '">저장</button></div>' +
+      '</div>' +
+      '<p class="small muted">반납할 때 적은 메모도 여기에 자동으로 쌓입니다. 해결되면 ‘해결’을 눌러 배지를 내릴 수 있습니다.</p>' +
+    '</div>'
+  );
+}
+
+function openNoteEdit(note) {
+  openModal(
+    '<div class="modal-head"><h2>특이사항 수정</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<form id="noteEditForm" data-id="' + note.id + '"><div class="modal-body">' +
+      '<div class="form-row"><label for="noteEditText">내용</label><textarea class="input" id="noteEditText" rows="3" maxlength="200">' + esc(note.note) + '</textarea></div>' +
+    '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button><button class="btn filled" type="submit">저장</button></div></form>'
+  );
+}
+
 /* =====================================================================
    이번 주 모임
    ===================================================================== */
@@ -614,10 +698,10 @@ function renderWeek(main) {
       '<button class="btn small text" data-action="week-move" data-dir="0">이번 주로</button>' +
     '</div>' +
     '<div class="week-grid">' +
-      weekCard('내가 줄 게임', w.giving, '내가 가져갈 게임을 받는 사람별로 봅니다.', 'giving') +
-      weekCard('내가 받을 게임', w.receiving, '받을 게임을 주는 사람별로 봅니다.', 'receiving') +
-      weekCard('내가 반납할 게임', w.returnToGive, '반납 기한이 이번 주까지인 게임입니다.', 'returnToGive') +
-      weekCard('돌려받을 게임', w.returnToGet, '다른 사람이 나에게 돌려줘야 하는 게임입니다.', 'returnToGet') +
+      weekCard('내가 줄 게임', w.giving, '내가 가져갈 게임을 받는 사람별로 봅니다. (소유자 → 받는 사람)', 'giving') +
+      weekCard('내가 받을 게임', w.receiving, '받을 게임을 주는 사람(소유자)별로 봅니다.', 'receiving') +
+      weekCard('내가 반납할 게임', w.returnToGive, '소유자에게 돌려줄 게임입니다. 기한이 이번 주까지인 것.', 'returnToGive') +
+      weekCard('돌려받을 게임', w.returnToGet, '다른 사람이 내게 돌려줘야 하는 게임입니다. (내 소유)', 'returnToGet') +
     '</div>' +
     (w.selfUse && w.selfUse.length
       ? '<div class="card" style="margin-top:16px"><div class="card-head"><h3>내가 쓸 게임 (내 보유분)</h3></div>' +
@@ -628,18 +712,28 @@ function renderWeek(main) {
 
 function weekCard(title, groups, hint, kind) {
   const count = (groups || []).reduce((s, g) => s + g.items.length, 0);
+  const role = kind === 'giving' ? '받는 사람' : kind === 'receiving' ? '주는 사람' : kind === 'returnToGive' ? '반납 대상' : '돌려줄 사람';
   let body;
   if (!groups || !groups.length) {
     body = '<div class="empty" style="padding:24px 8px">' + (kind === 'giving' ? '가져갈 게임이 없습니다.' : kind === 'receiving' ? '받을 게임이 없습니다.' : '해당하는 게임이 없습니다.') + '</div>';
   } else {
     body = groups.map(g => '<div class="wgroup">' +
-      '<div class="who">' + avatar(g.memberId) + esc(g.name) + (g.overdue ? ' ' + badge('overdue') : '') + '</div>' +
-      '<div class="witems">' + g.items.map(i => '<div class="witem">' +
-        '<span class="g">' + esc(i.gameName) + '</span>' +
-        '<span class="badge info">' + i.qty + '개</span>' +
-        (i.extendedCount ? '<span class="badge warn">연장 ' + i.extendedCount + '회</span>' : '') +
-        '<span class="due ' + (i.dueDate && i.dueDate < todayISO() ? 'overdue' : '') + '">' + (kind.startsWith('return') || kind === 'receiving' ? '반납 ' + fmtShort(i.dueDate) : fmtShort(i.useDate)) + '</span>' +
-      '</div>').join('') + '</div></div>').join('');
+      '<div class="who"><span class="tiny muted">' + role + '</span> ' + avatar(g.memberId) + esc(g.name) + (g.overdue ? ' ' + badge('overdue') : '') + '</div>' +
+      '<div class="witems">' + g.items.map(i => {
+        const owner = i.ownerName || g.name;
+        const target = i.targetName || g.name;
+        const dir = (kind === 'returnToGive' || kind === 'returnToGet')
+          ? '→ ' + esc(owner) + ' 님께 반납'
+          : '→ ' + esc(target) + ' 님께 전달';
+        return '<div class="witem">' +
+          '<span class="g"><span class="owner">' + esc(owner) + ' 님 소유</span> · ' + esc(i.gameName) +
+            (i.ownerNote ? ' <span class="note-line">⚠ ' + esc(i.ownerNote) + '</span>' : '') +
+            ' <span class="dir">' + dir + '</span></span>' +
+          '<span class="badge info">' + i.qty + '개</span>' +
+          (i.extendedCount ? '<span class="badge warn">연장 ' + i.extendedCount + '회</span>' : '') +
+          '<span class="due ' + (i.dueDate && i.dueDate < todayISO() ? 'overdue' : '') + '">' + (kind.startsWith('return') || kind === 'receiving' ? '반납 ' + fmtShort(i.dueDate) : fmtShort(i.useDate)) + '</span>' +
+        '</div>';
+      }).join('') + '</div></div>').join('');
   }
   return '<div class="week-card"><div class="head"><b>' + title + '</b>' + badge(kind === 'returnToGive' || kind === 'returnToGet' ? 'warn' : 'info', count + '건') + '</div>' +
     '<div class="body"><p class="small muted" style="margin:6px 0 2px">' + hint + '</p>' + body + '</div></div>';
@@ -692,12 +786,14 @@ function rentalsRows(items) {
       acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
       acts.push('<button class="btn xs text" data-action="alloc-return" data-id="' + a.id + '">돌려받음</button>');
     }
+    const meName = state.me ? state.me.name : '';
+    const owner = a.ownerName || a.providerName;
     const rel = a.relation === 'borrowed'
-      ? '<span class="badge rental">' + esc(a.providerName) + '에게 받음</span>'
-      : a.relation === 'lent' ? '<span class="badge self">' + esc(a.requesterName) + '에게 빌려줌</span>'
-      : '<span class="badge self">내 보유분</span>';
+      ? '<span class="badge rental">→ ' + esc(meName) + ' 님(나)에게</span>'
+      : a.relation === 'lent' ? '<span class="badge self">→ ' + esc(a.requesterName) + ' 님께</span>'
+      : '<span class="badge self">내가 사용</span>';
     return '<tr>' +
-      '<td class="name">' + esc(a.gameName) + '<span class="cat">' + esc(a.category || '') + '</span></td>' +
+      '<td class="name">' + esc(a.gameName) + (a.ownerNote ? '<span class="note-line">⚠ ' + esc(a.ownerNote) + '</span>' : '') + '<span class="cat">' + esc(a.category || '') + ' · <b>' + esc(owner) + ' 님 소유</b></span></td>' +
       '<td>' + rel + '</td>' +
       '<td><span class="qty">' + a.qty + '</span></td>' +
       '<td>' + badge(a.state) + (a.overdue ? ' ' + badge('overdue') : '') + '</td>' +
@@ -746,28 +842,35 @@ function renderHistory(main) {
     const weeks = (d.weeks || []).map(w => '<div class="wgroup"><div class="who">' + fmtShort(w.weekStart) + ' ~ ' + fmtShort(w.weekEnd) + '</div>' +
       '<div class="witems">' + state.members.map(m => (w.byMember[m.id] ? '<span class="badge info">' + esc(m.shortName || m.name) + ' ' + w.byMember[m.id] + '</span>' : '')).join('') +
       '<span class="muted small">합계 ' + w.total + '건</span></div></div>').join('');
-    const entries = (d.entries || []).map(e =>
-      '<tr><td class="date">' + fmtDate(e.date) + '</td>' +
-      '<td><span class="who">' + avatar(e.memberId) + ' ' + esc(memberName(e.memberId)) + '</span></td>' +
-      '<td>' + esc(e.gameName) + '</td>' +
-      '<td>' + badge(e.source === 'rental' ? 'rental' : 'sheet', e.source === 'rental' ? '대여' : '시트') + '</td></tr>').join('');
+    const entries = (d.entries || []).map(e => {
+      const ownerCell = (e.source === 'rental' && e.ownerName)
+        ? '<b>' + esc(e.ownerName) + ' 님 소유</b>' + (e.requesterName ? ' <span class="dir">→ ' + esc(e.requesterName) + ' 님</span>' : '')
+        : (e.source === 'self' && e.ownerName
+          ? '<b>' + esc(e.ownerName) + ' 님 소유</b> <span class="muted">· 본인 사용</span>'
+          : '<span class="muted">본인 사용</span>');
+      return '<tr><td class="date">' + fmtDate(e.date) + '</td>' +
+        '<td><span class="who">' + avatar(e.memberId) + ' ' + esc(memberName(e.memberId)) + '</span></td>' +
+        '<td>' + esc(e.gameName) + '</td>' +
+        '<td>' + ownerCell + '</td>' +
+        '<td>' + (e.source === 'rental' ? badge('rental', '대여') : (e.source === 'self' ? badge('info', '본인 사용') : badge('sheet', '시트'))) + '</td></tr>';
+    }).join('');
     const top = (d.topGames || []).map(g => '<span class="tag">' + esc(g.gameName) + '<b>' + g.count + '</b></span>').join('');
     monthSection = '<div class="grid-2" style="margin-top:16px">' +
       '<div class="card"><div class="card-head"><h3>' + d.month + '월 주별 사용</h3></div>' + (weeks || '<div class="empty">기록이 없습니다.</div>') + '</div>' +
       '<div class="card"><div class="card-head"><h3>많이 쓴 게임</h3></div><div class="tag-list">' + (top || '<span class="muted small">기록이 없습니다.</span>') + '</div></div>' +
       '</div>' +
       '<div class="card" style="margin-top:16px"><div class="card-head"><h3>' + d.month + '월 기록</h3><span class="small muted">' + (d.entries || []).length + '건</span></div>' +
-      '<div style="max-height:460px;overflow:auto"><table class="history-table"><thead><tr><th>날짜</th><th>사용한 사람</th><th>게임</th><th>출처</th></tr></thead><tbody>' +
-      (entries || '<tr><td colspan="4"><div class="empty">기록이 없습니다.</div></td></tr>') + '</tbody></table></div></div>';
+      '<div style="max-height:460px;overflow:auto"><table class="history-table"><thead><tr><th>날짜</th><th>사용한 사람</th><th>게임</th><th>소유 → 대상</th><th>출처</th></tr></thead><tbody>' +
+      (entries || '<tr><td colspan="5"><div class="empty">기록이 없습니다.</div></td></tr>') + '</tbody></table></div></div>';
   }
 
   main.innerHTML = pageHead('history',
       '<div class="stat"><b>' + d.yearTotals.total + '건</b><span>' + d.year + '년 사용·대여 기록</span></div>') +
     '<div class="year-chips">' + yearChips + '</div>' +
     '<div class="card">' +
-      '<div class="card-head"><h3>' + d.year + '년 월별 사용</h3><span class="small muted">막대 색 = 5명</span></div>' +
+      '<div class="card-head"><h3>' + d.year + '년 월별 사용</h3><span class="small muted">막대 색 = 멤버</span></div>' +
       '<div class="matrix">' + matrix + '</div>' +
-      '<div class="legend">' + state.members.map(m => '<span><i style="background:' + esc(m.color) + '"></i>' + esc(m.name) + ' ' + (d.yearTotals.byMember[m.id] || 0) + '</span>').join('') +
+      '<div class="legend">' + state.members.filter(m => m.active || (d.yearTotals.byMember[m.id] || 0) > 0).map(m => '<span><i style="background:' + esc(m.color) + '"></i>' + esc(m.name) + ' ' + (d.yearTotals.byMember[m.id] || 0) + '</span>').join('') +
       '<span><i style="background:#9aa0a6"></i>대여 기록 ' + (d.yearTotals.bySource.rental || 0) + '건</span></div>' +
     '</div>' +
     '<div class="month-chips" style="margin-top:16px">' + monthChips + '</div>' +
@@ -783,6 +886,150 @@ async function loadHistory(year, month) {
     state.history = { year: data.year, month: data.month, data };
     if (state.tab === 'history') render();
   } catch (err) { toast(err.message, 'error'); }
+}
+
+/* =====================================================================
+   멤버 관리 (추가·이름 수정·비활성화)
+   ===================================================================== */
+function memberAdminHtml() {
+  const rows = state.members.map(m => {
+    const mine = state.me && m.id === state.me.id;
+    const count = (state.stats && state.stats.memberTotals && state.stats.memberTotals[m.id]) || 0;
+    return '<div class="admin-row' + (m.active ? '' : ' inactive') + '">' +
+      avatar(m.id) +
+      '<div class="admin-who"><b>' + esc(m.name) + '</b>' +
+        '<small>' + esc(m.shortName || '') + ' · ' + count + '개 보유</small></div>' +
+      (mine ? '<span class="badge info">나</span>' : '') +
+      (m.active ? '' : '<span class="badge cancelled">비활성</span>') +
+      '<span class="acts">' +
+        '<button class="btn xs text" data-action="member-edit" data-id="' + m.id + '">이름 수정</button>' +
+        (!mine ? '<button class="btn xs text' + (m.active ? ' danger' : '') + '" data-action="member-toggle" data-id="' + m.id + '" data-active="' + m.active + '">' + (m.active ? '비활성화' : '다시 사용') + '</button>' : '') +
+        (m.active && !mine ? '<button class="btn xs text" data-action="switch-member" data-id="' + m.id + '">전환</button>' : '') +
+      '</span></div>';
+  }).join('');
+  return '<div class="card" style="margin-top:16px">' +
+    '<div class="card-head"><h3>멤버 관리</h3>' +
+      '<button class="btn small tonal" data-action="member-add">＋ 멤버 추가</button></div>' +
+    '<p class="small muted" style="margin:0 0 10px">추가된 멤버는 보유 표·매칭·대여·일괄 등록에 바로 나옵니다. 비활성화해도 기록은 남습니다.</p>' +
+    '<div class="admin-list">' + rows + '</div>' +
+  '</div>';
+}
+
+function openMemberModal(member) {
+  const isNew = !member;
+  openModal(
+    '<div class="modal-head"><h2>' + (isNew ? '새 멤버 추가' : '멤버 이름 수정') + '</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<form id="memberForm" data-id="' + (member ? member.id : '') + '"><div class="modal-body">' +
+      '<div class="form-row"><label for="memName">이름</label><input class="input" id="memName" maxlength="20" value="' + esc(member ? member.name : '') + '" placeholder="예: 박하늘" required></div>' +
+      '<div class="form-row"><label for="memShort">표에 표시할 짧은 이름 (선택)</label><input class="input" id="memShort" maxlength="4" value="' + esc(member ? (member.shortName || '') : '') + '" placeholder="예: 하늘"></div>' +
+      '<p class="small muted">이름은 2~20자, 짧은 이름은 4자까지입니다. 비워 두면 이름 뒤 두 글자를 씁니다.</p>' +
+    '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button><button class="btn filled" type="submit">' + (isNew ? '추가' : '저장') + '</button></div></form>'
+  );
+}
+
+async function toggleMember(member, nextActive) {
+  if (!nextActive && !confirm(member.name + ' 님을 비활성화할까요?\n기록은 그대로 남고, 목록·매칭에서만 빠집니다.')) return;
+  try {
+    const data = await api('members/' + member.id, { method: 'PATCH', body: { active: nextActive } });
+    state.members = data.members;
+    const b = await api('bootstrap');
+    state.stats = b.stats; state.me = b.me;
+    renderMeButton();
+    render();
+    toast(nextActive ? member.name + ' 님을 다시 사용합니다.' : member.name + ' 님을 비활성화했습니다.', 'success');
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+/* =====================================================================
+   텍스트로 보유 게임 일괄 등록
+   ===================================================================== */
+function openBulkModal() {
+  const owners = activeMembers().map(m =>
+    '<option value="' + m.id + '"' + (m.id === state.me.id ? ' selected' : '') + '>' + esc(m.name) + '</option>'
+  ).join('');
+  openModal(
+    '<div class="modal-head"><h2>텍스트로 일괄 등록</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<div class="modal-body">' +
+      '<div class="form-2">' +
+        '<div class="form-row"><label for="bulkOwner">소유자</label><select class="input" id="bulkOwner">' + owners + '</select></div>' +
+        '<div class="form-row"><label for="bulkMode">방식</label><select class="input" id="bulkMode"><option value="add">더하기 — 이미 있으면 수량을 더함</option><option value="set">지정 — 적은 수량으로 맞춤</option></select></div>' +
+      '</div>' +
+      '<div class="form-row"><label for="bulkText">내용 (한 줄에 하나)</label>' +
+        '<textarea class="input" id="bulkText" rows="8" placeholder="스플렌더 2&#10;카탄, 1&#10;개구리 뒤집기 4개&#10;셈셈코드1"></textarea></div>' +
+      '<p class="small muted" id="bulkHint">게임명 뒤에 개수를 적습니다. 개수를 안 적으면 1개, 없는 게임은 새로 등록됩니다.</p>' +
+      '<div id="bulkPreview"></div>' +
+    '</div>' +
+    '<div class="modal-foot"><button class="btn text" data-action="close-modal">닫기</button>' +
+      '<button class="btn" data-action="bulk-preview">미리보기</button>' +
+      '<button class="btn filled" data-action="bulk-apply">적용</button></div>',
+    { wide: true }
+  );
+}
+
+function bulkForm() {
+  const text = ($('#bulkText') && $('#bulkText').value) || '';
+  return {
+    ownerId: Number($('#bulkOwner') && $('#bulkOwner').value),
+    mode: ($('#bulkMode') && $('#bulkMode').value) || 'add',
+    text
+  };
+}
+
+function bulkPreviewHtml(data) {
+  const rows = (data.items || []).map(it =>
+    '<tr>' +
+      '<td>' + esc(it.name) + (it.isNew ? ' <span class="badge info">새 게임</span>' : '') + '</td>' +
+      '<td>' + it.before + '개</td>' +
+      '<td>' + (it.delta > 0 ? '+' + it.delta : (it.delta < 0 ? String(it.delta) : '그대로')) + '</td>' +
+      '<td><b>' + it.after + '개</b></td>' +
+    '</tr>'
+  ).join('');
+  const s = data.summary || {};
+  return '<div class="summary-line">' + esc(data.owner ? data.owner.name : '') + ' 님 · ' + (data.mode === 'set' ? '지정' : '더하기') +
+    ' — 새 게임 <b>' + (s.newGames || 0) + '종</b> · 수량 변경 <b>' + (s.changed || 0) + '종</b> · 총 <b>' + (s.items || 0) + '줄</b></div>' +
+    '<div style="max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:12px">' +
+    '<table class="history-table"><thead><tr><th>게임</th><th>지금</th><th>변화</th><th>적용 후</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+async function runBulkPreview() {
+  const form = bulkForm();
+  if (!form.text.trim()) { toast('등록할 내용을 적어 주세요.', 'error'); return; }
+  try {
+    const data = await api('holdings/bulk', { method: 'POST', body: Object.assign({}, form, { dryRun: true }) });
+    const box = $('#bulkPreview');
+    if (box) box.innerHTML = bulkPreviewHtml(data);
+    state.bulkPreview = data;
+  } catch (err) {
+    const data = err.data;
+    const box = $('#bulkPreview');
+    if (data && data.items && data.items.length) {
+      if (box) box.innerHTML = '<div class="summary-line" style="background:#fce8e6;color:#c5221f">' + esc(err.message) + '</div>' + bulkPreviewHtml({ items: data.items, summary: {}, owner: null, mode: 'add' });
+    } else if (box) {
+      box.innerHTML = '<div class="summary-line" style="background:#fce8e6;color:#c5221f">' + esc(err.message) + '</div>';
+    }
+    toast(err.message, 'error');
+  }
+}
+
+async function runBulkApply() {
+  const form = bulkForm();
+  if (!form.text.trim()) { toast('등록할 내용을 적어 주세요.', 'error'); return; }
+  try {
+    const data = await api('holdings/bulk', { method: 'POST', body: Object.assign({}, form, { dryRun: false }) });
+    closeModal();
+    const s = data.summary || {};
+    toast('저장했습니다 — 새 게임 ' + (s.newGames || 0) + '종 · 수량 변경 ' + (s.changed || 0) + '종', 'success');
+    const b = await api('bootstrap');
+    state.stats = b.stats; state.categories = b.categories; state.members = b.members; state.me = b.me;
+    loadGames();
+  } catch (err) {
+    const data = err.data;
+    if (data && data.items && data.items.length) {
+      const box = $('#bulkPreview');
+      if (box) box.innerHTML = '<div class="summary-line" style="background:#fce8e6;color:#c5221f">' + esc(err.message) + '</div>' + bulkPreviewHtml({ items: data.items, summary: {}, owner: null, mode: 'add' });
+    }
+    toast(err.message, 'error');
+  }
 }
 
 /* =====================================================================
@@ -803,22 +1050,23 @@ function renderSettings(main) {
           '</div>' +
           '<div class="form-actions"><button class="btn filled" type="submit">코드 바꾸기</button></div>' +
         '</form>' +
-        '<p class="small muted" style="margin-top:10px">5명이 함께 쓰는 공통 코드입니다. 바꾸면 다음 입장부터 새 코드가 필요합니다.</p>' +
+        '<p class="small muted" style="margin-top:10px">함께 쓰는 공통 코드입니다. 바꾸면 다음 입장부터 새 코드가 필요합니다.</p>' +
       '</div>' +
       '<div class="card">' +
         '<div class="card-head"><h3>본인 전환</h3><span class="small muted">지금: ' + esc(state.me.name) + '</span></div>' +
         '<div class="member-picker" style="justify-content:flex-start;margin:4px 0 0">' +
-          state.members.map(m => '<button class="member-card" style="width:104px;padding:12px 8px" data-action="switch-member" data-id="' + m.id + '">' +
+          activeMembers().map(m => '<button class="member-card" style="width:104px;padding:12px 8px" data-action="switch-member" data-id="' + m.id + '">' +
             '<span class="avatar" style="background:' + esc(m.color) + '">' + esc(initial(m.name)) + '</span><b>' + esc(m.name) + '</b>' +
             '<small>보유 ' + ((st.memberTotals && st.memberTotals[m.id]) || 0) + '개</small></button>').join('') +
         '</div>' +
       '</div>' +
     '</div>' +
+    memberAdminHtml() +
     '<div class="card" style="margin-top:16px">' +
       '<div class="card-head"><h3>데이터</h3></div>' +
       '<div class="stat-row">' +
         '<div class="stat"><b>' + (st.items || 0) + '종</b><span>보드게임 + 기타</span></div>' +
-        '<div class="stat"><b>' + (st.totalQty || 0).toLocaleString() + '개</b><span>5명 보유 합계</span></div>' +
+        '<div class="stat"><b>' + (st.totalQty || 0).toLocaleString() + '개</b><span>전체 보유 합계</span></div>' +
         '<div class="stat"><b>' + (st.games || 0) + '종</b><span>보드게임</span></div>' +
         '<div class="stat"><b>' + (st.etc || 0) + '종</b><span>기타 물품</span></div>' +
       '</div>' +
@@ -926,6 +1174,20 @@ document.addEventListener('click', async (ev) => {
   if (action === 'refresh-needs') { loadNeeds(); return; }
   if (action === 'refresh-rentals') { loadRentals(); return; }
   if (action === 'add-game') { openAddGame(); return; }
+  if (action === 'bulk-open') { openBulkModal(); return; }
+  if (action === 'bulk-preview') { runBulkPreview(); return; }
+  if (action === 'bulk-apply') { runBulkApply(); return; }
+  if (action === 'member-add') { openMemberModal(null); return; }
+  if (action === 'member-edit') {
+    const m = memberById(el.dataset.id);
+    if (m) openMemberModal(m);
+    return;
+  }
+  if (action === 'member-toggle') {
+    const m = memberById(el.dataset.id);
+    if (m) toggleMember(m, Number(el.dataset.active) !== 1);
+    return;
+  }
   if (action === 'edit-hold') { openEditHold(el.dataset.id); return; }
   if (action === 'need-game') {
     openNeedDialog(Number(el.dataset.id), el.dataset.name);
@@ -937,7 +1199,9 @@ document.addEventListener('click', async (ev) => {
     state.needGame = it;
     $('#needGameInput').value = it.name;
     hideCombo();
-    $('#needGameInfo').innerHTML = '내 보유 <b>' + (it.qty[state.me.id] || 0) + '개</b> · 지금 가용 <b>' + (it.available[state.me.id] || 0) + '개</b>';
+    const notes = it.notes || [];
+    $('#needGameInfo').innerHTML = '내 보유 <b>' + (it.qty[state.me.id] || 0) + '개</b> · 지금 가용 <b>' + (it.available[state.me.id] || 0) + '개</b>' +
+      (notes.length ? '<span class="note-line">⚠ ' + notes.map(n => esc(n.memberName) + ': ' + esc(n.note)).join(' · ') + '</span>' : '');
     return;
   }
   if (action === 'match-need') {
@@ -988,15 +1252,70 @@ document.addEventListener('click', async (ev) => {
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
-  if (action === 'alloc-activate' || action === 'alloc-return' || action === 'alloc-cancel') {
+  if (action === 'alloc-activate' || action === 'alloc-cancel') {
     const id = Number(el.dataset.id);
-    const map = { 'alloc-activate': 'activate', 'alloc-return': 'return', 'alloc-cancel': 'cancel' };
+    const map = { 'alloc-activate': 'activate', 'alloc-cancel': 'cancel' };
     if (map[action] === 'cancel' && !confirm('받기로 한 것을 취소할까요?')) return;
     try {
       await api('allocations/' + id, { method: 'PATCH', body: { action: map[action] } });
-      toast(map[action] === 'return' ? '반납 완료 — 가용 수량이 바로 복구되었습니다.' : (map[action] === 'activate' ? '대여 중으로 바꿨습니다.' : '배정을 취소했습니다.'), 'success');
+      toast(map[action] === 'activate' ? '대여 중으로 바꿨습니다.' : '배정을 취소했습니다.', 'success');
       loadNeeds(); loadGames(); loadRentals(); loadWeek(state.weekDate);
     } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (action === 'alloc-return') {
+    openReturnModal(Number(el.dataset.id));
+    return;
+  }
+  if (action === 'open-notes') {
+    openNotes(Number(el.dataset.id), el.dataset.name);
+    return;
+  }
+  if (action === 'note-add') {
+    const gameId = Number(el.dataset.game);
+    const memberId = Number($('#noteOwner') && $('#noteOwner').value);
+    const note = ($('#noteText') && $('#noteText').value || '').trim();
+    if (!note) { toast('특이사항 내용을 적어 주세요.', 'error'); return; }
+    try {
+      const data = await api('game-notes', { method: 'POST', body: { gameId, memberId, note } });
+      state.notesData = { game: state.notesData.game, notes: data.notes };
+      renderNotesModal();
+      loadGames();
+      toast('특이사항을 저장했습니다.', 'success');
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (action === 'note-edit') {
+    const note = (state.notesData.notes || []).find(n => n.id === Number(el.dataset.id));
+    if (note) openNoteEdit(note);
+    return;
+  }
+  if (action === 'note-resolve') {
+    const id = Number(el.dataset.id);
+    const next = el.dataset.status === 'open' ? 'resolved' : 'open';
+    try {
+      const data = await api('game-notes/' + id, { method: 'PATCH', body: { status: next } });
+      state.notesData.notes = data.notes;
+      renderNotesModal();
+      loadGames();
+      toast(next === 'resolved' ? '해결됨으로 표시했습니다.' : '다시 주의로 표시했습니다.', 'success');
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (action === 'note-delete') {
+    if (!confirm('이 특이사항을 삭제할까요?')) return;
+    try {
+      const data = await api('game-notes/' + el.dataset.id, { method: 'DELETE' });
+      state.notesData.notes = data.notes;
+      renderNotesModal();
+      loadGames();
+      toast('특이사항을 삭제했습니다.');
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (action === 'fill-return') {
+    const input = $('#returnMemo');
+    if (input) { input.value = el.dataset.text || ''; input.focus(); }
     return;
   }
   if (action === 'alloc-extend') {
@@ -1087,6 +1406,47 @@ document.addEventListener('submit', async (ev) => {
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
+  if (form.id === 'memberForm') {
+    ev.preventDefault();
+    const id = Number(form.dataset.id);
+    const payload = { name: $('#memName').value.trim(), shortName: $('#memShort').value.trim() };
+    try {
+      const data = id
+        ? await api('members/' + id, { method: 'PATCH', body: payload })
+        : await api('members', { method: 'POST', body: payload });
+      state.members = data.members || state.members;
+      const b = await api('bootstrap');
+      state.stats = b.stats; state.me = b.me;
+      closeModal();
+      renderMeButton();
+      render();
+      toast(id ? '멤버 정보를 저장했습니다.' : '새 멤버를 추가했습니다.', 'success');
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (form.id === 'returnForm') {
+    ev.preventDefault();
+    const id = Number(form.dataset.id);
+    const memo = ($('#returnMemo') && $('#returnMemo').value || '').trim();
+    try {
+      const data = await api('allocations/' + id, { method: 'PATCH', body: { action: 'return', memo } });
+      closeModal();
+      toast(data.note ? '반납 완료 — 특이사항도 기록했습니다.' : '반납 완료 — 가용 수량이 바로 복구되었습니다.', 'success');
+      loadNeeds(); loadGames(); loadRentals(); loadWeek(state.weekDate);
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (form.id === 'noteEditForm') {
+    ev.preventDefault();
+    try {
+      const data = await api('game-notes/' + form.dataset.id, { method: 'PATCH', body: { note: $('#noteEditText').value.trim() } });
+      if (state.notesData) state.notesData.notes = data.notes;
+      renderNotesModal();
+      loadGames();
+      toast('특이사항을 수정했습니다.', 'success');
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
   if (form.id === 'extendForm') {
     ev.preventDefault();
     try {
@@ -1107,7 +1467,8 @@ function renderCandidatesInModal(candidates) {
     return '<label class="cand' + (max > 0 ? '' : '') + '">' +
       '<input type="checkbox" data-cand-check="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
       avatar(c.memberId) +
-      '<span class="info"><b>' + esc(c.name) + '</b><small>보유 ' + c.holding + '개 · 여유 ' + c.available + '개</small></span>' +
+      '<span class="info"><b>' + esc(c.name) + ' 님 소유</b><small>보유 ' + c.holding + '개 · 여유 ' + c.available + '개</small>' +
+        (c.note ? '<small class="note-line">⚠ ' + esc(c.note) + '</small>' : '') + '</span>' +
       '<input class="qty-input" type="number" min="0" max="' + max + '" value="0" data-cand-qty="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
     '</label>';
   }).join('');
@@ -1129,7 +1490,9 @@ function openNeedDialog(gameId, gameName) {
     const input = $('#needGameInput');
     if (input) { input.value = state.needGame.name; }
     const info = $('#needGameInfo');
-    if (info) info.innerHTML = '내 보유 <b>' + (state.needGame.qty[state.me.id] || 0) + '개</b> · 지금 가용 <b>' + (state.needGame.available[state.me.id] || 0) + '개</b>';
+    const notes = state.needGame.notes || [];
+    if (info) info.innerHTML = '내 보유 <b>' + (state.needGame.qty[state.me.id] || 0) + '개</b> · 지금 가용 <b>' + (state.needGame.available[state.me.id] || 0) + '개</b>' +
+      (notes.length ? '<span class="note-line">⚠ ' + notes.map(n => esc(n.memberName) + ': ' + esc(n.note)).join(' · ') + '</span>' : '');
     $('#needQty').focus();
   }, 60);
 }

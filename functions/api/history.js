@@ -25,14 +25,19 @@ export async function onRequestGet(context) {
   const from = year + '-01-01';
   const to = (year + 1) + '-01-01';
   const rows = await db.prepare(
-    `SELECT d, member_id, game_name, source FROM (
-        SELECT used_on AS d, member_id, game_name, source
+    `SELECT d, member_id, game_name, source, owner_name, requester_name FROM (
+        SELECT used_on AS d, member_id, game_name, source,
+               NULL AS owner_name, NULL AS requester_name
           FROM usage_log WHERE used_on >= ? AND used_on < ?
         UNION ALL
-        SELECT n.use_date AS d, n.member_id, g.name AS game_name, 'rental' AS source
+        SELECT n.use_date AS d, n.member_id, g.name AS game_name,
+               CASE WHEN a.provider_member_id = n.member_id THEN 'self' ELSE 'rental' END AS source,
+               pm.name AS owner_name, rm.name AS requester_name
           FROM allocations a
           JOIN needs n ON n.id = a.need_id
           JOIN games g ON g.id = n.game_id
+          JOIN members pm ON pm.id = a.provider_member_id
+          JOIN members rm ON rm.id = n.member_id
          WHERE a.state <> 'cancelled' AND n.use_date >= ? AND n.use_date < ?
      )
      ORDER BY d DESC`
@@ -88,7 +93,9 @@ export async function onRequestGet(context) {
       date: r.d,
       memberId: r.member_id,
       gameName: r.game_name,
-      source: r.source
+      source: r.source,
+      ownerName: r.owner_name || null,
+      requesterName: r.requester_name || null
     }));
 
     const counts = new Map();

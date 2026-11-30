@@ -21,7 +21,9 @@ export const SCHEMA_SQL = [
      name TEXT NOT NULL UNIQUE,
      short_name TEXT,
      color TEXT,
-     sort INTEGER NOT NULL DEFAULT 0
+     sort INTEGER NOT NULL DEFAULT 0,
+     active INTEGER NOT NULL DEFAULT 1,
+     created_at TEXT
    )`,
   `CREATE TABLE IF NOT EXISTS games (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,6 +60,18 @@ export const SCHEMA_SQL = [
      memo TEXT,
      created_at TEXT NOT NULL
    )`,
+  `CREATE TABLE IF NOT EXISTS game_notes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     game_id INTEGER NOT NULL,
+     member_id INTEGER NOT NULL,
+     note TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'open',
+     source_allocation_id INTEGER,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     resolved_at TEXT,
+     UNIQUE (game_id, member_id)
+   )`,
   `CREATE TABLE IF NOT EXISTS allocations (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      need_id INTEGER NOT NULL,
@@ -75,7 +89,8 @@ export const SCHEMA_SQL = [
   'CREATE INDEX IF NOT EXISTS idx_alloc_provider ON allocations(provider_member_id, state)',
   'CREATE INDEX IF NOT EXISTS idx_needs_member ON needs(member_id, use_date)',
   'CREATE INDEX IF NOT EXISTS idx_usage_date ON usage_log(used_on)',
-  'CREATE INDEX IF NOT EXISTS idx_games_name ON games(name)'
+  'CREATE INDEX IF NOT EXISTS idx_games_name ON games(name)',
+  'CREATE INDEX IF NOT EXISTS idx_game_notes_game ON game_notes(game_id, status)'
 ];
 
 const ready = new WeakSet();
@@ -105,6 +120,16 @@ export async function ensureSchema(db) {
     for (const sql of SCHEMA_SQL) await db.prepare(sql).run();
   }
 
+  // 예전에 만든 members 테이블(활성 컬럼 없음)도 그대로 쓸 수 있게 컬럼을 더합니다.
+  try {
+    const info = await db.prepare('PRAGMA table_info(members)').all();
+    const cols = new Set((info.results || []).map(r => r.name));
+    if (!cols.has('active')) await db.prepare('ALTER TABLE members ADD COLUMN active INTEGER NOT NULL DEFAULT 1').run();
+    if (!cols.has('created_at')) await db.prepare('ALTER TABLE members ADD COLUMN created_at TEXT').run();
+  } catch (e) {
+    // PRAGMA 를 지원하지 않는 환경이면 새로 만든 테이블이라 그대로 진행합니다.
+  }
+
   const marker = await db.prepare("SELECT value FROM settings WHERE key = 'seed_version'").first();
   const empty = await tableIsEmpty(db, 'games');
   if (!marker && empty) {
@@ -125,8 +150,8 @@ export async function seedDatabase(db) {
   // 1) 회원
   for (const m of SEED.members) {
     statements.push(db.prepare(
-      'INSERT OR IGNORE INTO members (id, name, short_name, color, sort) VALUES (?, ?, ?, ?, ?)'
-    ).bind(m.id, m.name, m.shortName, m.color, m.id));
+      'INSERT OR IGNORE INTO members (id, name, short_name, color, sort, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)'
+    ).bind(m.id, m.name, m.shortName, m.color, m.id, now));
   }
 
   // 2) 게임 · 기타 물품
@@ -203,15 +228,17 @@ export async function setSetting(db, key, value) {
 
 export async function listMembers(db) {
   const res = await db.prepare(
-    'SELECT id, name, short_name AS shortName, color FROM members ORDER BY sort, id'
+    'SELECT id, name, short_name AS shortName, color, COALESCE(active, 1) AS active, sort FROM members ORDER BY sort, id'
   ).all();
-  return res.results || [];
+  return (res.results || []).map(m => Object.assign({}, m, { active: Number(m.active) ? 1 : 0 }));
 }
 
 export async function getMember(db, id) {
-  return db.prepare(
-    'SELECT id, name, short_name AS shortName, color FROM members WHERE id = ?'
+  const row = await db.prepare(
+    'SELECT id, name, short_name AS shortName, color, COALESCE(active, 1) AS active, sort FROM members WHERE id = ?'
   ).bind(id).first();
+  if (!row) return null;
+  return Object.assign({}, row, { active: Number(row.active) ? 1 : 0 });
 }
 
 /* ---------------- 수량(가용 수량) 계산 ----------------

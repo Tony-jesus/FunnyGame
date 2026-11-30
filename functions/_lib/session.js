@@ -10,7 +10,7 @@
  *   만들어 둔 임의 값을 씁니다. (별도 환경변수 설정 없이 바로 동작)
  */
 
-import { getSetting, setSetting } from './db.js';
+import { getSetting, setSetting, getMember } from './db.js';
 import { JSON_HEADERS, fail } from './http.js';
 
 const SECRET_KEY = 'sys_session_secret_v1';
@@ -208,9 +208,16 @@ export async function requireMember(context) {
   const auth = await requireSession(context);
   if (!auth.ok) return auth;
   if (!auth.session.memberId) {
-    return { ok: false, response: fail('먼저 5명 중 본인을 선택해 주세요.', 400, { code: 'member_required' }) };
+    return { ok: false, response: fail('먼저 본인을 선택해 주세요.', 400, { code: 'member_required' }) };
   }
-  return auth;
+  const member = await getMember(auth.db, auth.session.memberId);
+  if (!member) {
+    return { ok: false, response: fail('멤버 정보를 찾을 수 없습니다. 다시 입장해 주세요.', 401, { code: 'member_missing' }) };
+  }
+  if (!member.active) {
+    return { ok: false, response: fail('비활성화된 멤버입니다. 다른 멤버로 전환해 주세요.', 403, { code: 'member_inactive' }) };
+  }
+  return Object.assign({}, auth, { member });
 }
 
 export { JSON_HEADERS };

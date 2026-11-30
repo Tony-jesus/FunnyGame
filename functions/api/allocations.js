@@ -21,6 +21,7 @@ export async function onRequestGet(context) {
             a.provider_member_id, a.created_at,
             n.id AS need_id, n.member_id AS requester_id, n.use_date, n.qty AS need_qty,
             g.id AS game_id, g.name AS game_name, g.category,
+            gn.note AS owner_note, gn.updated_at AS owner_note_updated,
             pm.name AS provider_name, pm.color AS provider_color,
             rm.name AS requester_name, rm.color AS requester_color
        FROM allocations a
@@ -28,6 +29,7 @@ export async function onRequestGet(context) {
        JOIN games g ON g.id = n.game_id
        JOIN members pm ON pm.id = a.provider_member_id
        JOIN members rm ON rm.id = n.member_id
+       LEFT JOIN game_notes gn ON gn.game_id = n.game_id AND gn.member_id = a.provider_member_id AND gn.status = 'open'
       WHERE n.status <> 'cancelled'
         AND (n.member_id = ? OR a.provider_member_id = ?)
         AND a.state <> 'cancelled'
@@ -50,6 +52,8 @@ export async function onRequestGet(context) {
       extendedCount: Number(r.extended_count) || 0,
       memo: r.memo || '',
       returnedAt: r.returned_at,
+      ownerId: r.provider_member_id,
+      ownerName: r.provider_name,
       providerId: r.provider_member_id,
       providerName: r.provider_name,
       providerColor: r.provider_color,
@@ -57,6 +61,7 @@ export async function onRequestGet(context) {
       requesterName: r.requester_name,
       requesterColor: r.requester_color,
       relation: isBorrowed ? 'borrowed' : (isLent ? 'lent' : 'self'),
+      ownerNote: r.owner_note || '',
       overdue: !!(r.due_date && r.due_date < todayKst() && (r.state === 'reserved' || r.state === 'active'))
     };
   });

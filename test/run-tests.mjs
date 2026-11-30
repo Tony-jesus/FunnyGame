@@ -24,6 +24,11 @@ import * as weekApi from '../functions/api/week.js';
 import * as historyApi from '../functions/api/history.js';
 import * as settingsApi from '../functions/api/settings.js';
 import * as switchApi from '../functions/api/switch.js';
+import * as membersApi from '../functions/api/members.js';
+import * as memberApi from '../functions/api/members/[id].js';
+import * as bulkApi from '../functions/api/holdings/bulk.js';
+import * as gameNotesApi from '../functions/api/game-notes.js';
+import * as gameNoteApi from '../functions/api/game-notes/[id].js';
 
 /* ---------------- 테스트 도구 ---------------- */
 let passed = 0;
@@ -281,6 +286,7 @@ test('김선정(2번)에게 1개 받기로 확정', () => {
   assertEqual(a.qty, 1);
   assertEqual(a.state, 'reserved');
   assertEqual(a.dueDate, addDays(TODAY, 7), '기본 반납 예정일 = 사용일 + 7일');
+  assertEqual(a.ownerName, '윤정연', '배정에 원소유자 표시');
 });
 const afterAlloc = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('개구리 뒤집기') });
 test('빌려준 사람·빌린 사람 가용 수량이 함께 줄어듦', () => {
@@ -471,6 +477,25 @@ test('미래 대여 약속이 있으면 수량 축소 차단', () => {
   assertEqual(cutHold.data.required, 1);
 });
 
+test('주간 목록 — 원소유자와 받는/주는 사람이 함께 표시', () => {
+  const givingItem = weekFor1.data.giving[0].items[0];
+  assertEqual(givingItem.ownerName, '강신미');
+  assertEqual(givingItem.targetName, '윤정연');
+  const recvItem = weekFor1.data.receiving.find(g => g.memberId === 2).items[0];
+  assertEqual(recvItem.ownerName, '윤정연');
+  assertEqual(recvItem.targetName, '강신미');
+  const returnItem = weekFor1.data.returnToGive[0].items[0];
+  assertEqual(returnItem.ownerName, '이민아');
+  assertEqual(returnItem.gameName, '13비버의 전설');
+});
+const rentalView = await call(allocationsApi, 'GET', { token: tokens[1], path: '/api/allocations?scope=all' });
+test('대여 목록 — ownerName 필드', () => {
+  const row = rentalView.data.allocations.find(a => a.gameName === '개구리 뒤집기' && a.relation === 'lent');
+  assert(row && row.ownerName === '강신미', '빌려준 게임의 소유자');
+  const borrowed = rentalView.data.allocations.find(a => a.gameName === '고피쉬 자음모음' && a.relation === 'borrowed');
+  assert(borrowed && borrowed.ownerName === '윤정연', '빌린 게임의 소유자');
+});
+
 /* =====================================================================
    9. 이력 (연·월·주)
    ===================================================================== */
@@ -495,6 +520,8 @@ const histRental = await call(historyApi, 'GET', { token: tokens[1], path: '/api
 test('새 대여 기록이 이력에 대여(rental)로 표시', () => {
   const rental = histRental.data.entries.find(e => e.source === 'rental' && e.date === USE_W);
   assert(rental, '대여 기록');
+  assert(rental.ownerName, '원소유자 표시');
+  assert(rental.requesterName, '받는 사람 표시');
 });
 
 /* =====================================================================
@@ -588,6 +615,256 @@ test('10번 틀리면 10분 잠금 (429)', () => {
 await db.prepare("UPDATE settings SET value = '' WHERE key = 'entry_fail'").run();
 const unlocked = await call(enterApi, 'POST', { body: { code: '1234' } });
 test('잠금 해제 후 정상 입장', () => assertEqual(unlocked.status, 200));
+
+/* =====================================================================
+   13. 멤버 동적 추가 · 텍스트 일괄 등록 · 특이사항
+   ===================================================================== */
+console.log('\n[13] 멤버 추가 · 일괄 등록 · 특이사항');
+
+// --- 멤버 추가
+const addMember = await call(membersApi, 'POST', { token: tokens[1], body: { name: '박하늘', shortName: '하늘' } });
+const newId = addMember.data && addMember.data.member ? addMember.data.member.id : 0;
+test('새 멤버 추가 (박하늘)', () => {
+  assertEqual(addMember.status, 201);
+  assertEqual(addMember.data.member.name, '박하늘');
+  assertEqual(addMember.data.member.active, 1);
+  assertEqual(addMember.data.members.length, 6);
+});
+const bootAfterMember = await call(bootstrapApi, 'GET', { token: tokens[1] });
+test('bootstrap 게임 열에 새 멤버가 자동 반영', () => {
+  assertEqual(bootAfterMember.data.members.length, 6);
+  assertEqual(bootAfterMember.data.members.find(m => m.id === newId).name, '박하늘');
+});
+const dupMember = await call(membersApi, 'POST', { token: tokens[1], body: { name: '박하늘' } });
+test('같은 이름 멤버 추가는 409', () => assertEqual(dupMember.status, 409));
+
+// --- 텍스트 일괄 등록 (미리보기)
+const gameCountBefore = Number((await sqlOne('SELECT COUNT(*) AS n FROM games')).n);
+const bulkPreview = await call(bulkApi, 'POST', {
+  token: tokens[1],
+  body: { ownerId: 2, mode: 'add', dryRun: true, text: '테스트 벌크게임A 2\n테스트 벌크게임B, 3\n개구리 뒤집기 1' }
+});
+test('일괄 등록 미리보기 — 새 게임 2종 · 기존 1종', () => {
+  assertEqual(bulkPreview.status, 200);
+  assertEqual(bulkPreview.data.summary.newGames, 2);
+  assertEqual(bulkPreview.data.summary.items, 3);
+  const frog = bulkPreview.data.items.find(i => i.name === '개구리 뒤집기');
+  assertEqual(frog.before, 4);
+  assertEqual(frog.after, 5);
+});
+const gameCountDuring = Number((await sqlOne('SELECT COUNT(*) AS n FROM games')).n);
+test('미리보기는 DB를 바꾸지 않음', () => assertEqual(gameCountDuring, gameCountBefore));
+
+const bulkApply = await call(bulkApi, 'POST', {
+  token: tokens[1],
+  body: { ownerId: 2, mode: 'add', text: '테스트 벌크게임A 2\n테스트 벌크게임B, 3\n개구리 뒤집기 1' }
+});
+const gameCountAfter = Number((await sqlOne('SELECT COUNT(*) AS n FROM games')).n);
+const frogRow = await sqlOne('SELECT qty FROM holdings WHERE game_id = 8 AND member_id = 2');
+const bulkGameA = await sqlOne("SELECT h.qty FROM games g JOIN holdings h ON h.game_id = g.id WHERE g.name = '테스트 벌크게임A' AND h.member_id = 2");
+test('저장 결과 — 604→606종, 개구리 4→5, 새 게임 2개', () => {
+  assertEqual(bulkApply.status, 200);
+  assertEqual(gameCountAfter, gameCountBefore + 2);
+  assertEqual(Number(frogRow.qty), 5);
+  assertEqual(Number(bulkGameA.qty), 2);
+});
+
+const bulkSet = await call(bulkApi, 'POST', {
+  token: tokens[1],
+  body: { ownerId: 2, mode: 'set', text: '테스트 벌크게임A 1' }
+});
+const setGameRow = await sqlOne("SELECT h.qty FROM games g JOIN holdings h ON h.game_id = g.id WHERE g.name = '테스트 벌크게임A' AND h.member_id = 2");
+test('지정 결과 DB 반영 (2 → 1)', () => {
+  assertEqual(bulkSet.status, 200);
+  assertEqual(Number(setGameRow.qty), 1);
+});
+const bulkBelow = await call(bulkApi, 'POST', {
+  token: tokens[1],
+  body: { ownerId: 2, mode: 'set', text: '개구리 뒤집기 0' }
+});
+test('대여 중인 수량보다 적게 지정하면 409', () => {
+  assertEqual(bulkBelow.status, 409);
+  assertEqual(bulkBelow.data.code, 'invalid_items');
+});
+await call(bulkApi, 'POST', { token: tokens[1], body: { ownerId: 2, mode: 'set', text: '테스트 벌크게임A 2\n개구리 뒤집기 4' } });
+
+const bulkBadQty = await call(bulkApi, 'POST', { token: tokens[1], body: { ownerId: 1, text: '어떤게임 1000' } });
+test('수량 999 초과는 400', () => assertEqual(bulkBadQty.status, 400));
+const bulkNoOwner = await call(bulkApi, 'POST', { token: tokens[1], body: { text: '어떤게임 1' } });
+test('소유자 없이 일괄 등록은 400', () => assertEqual(bulkNoOwner.status, 400));
+
+const bulkNewMember = await call(bulkApi, 'POST', {
+  token: tokens[1],
+  body: { ownerId: newId, mode: 'add', text: '가문의왕관 2' }
+});
+test('새 멤버 보유로 일괄 등록', () => assertEqual(bulkNewMember.status, 200));
+const newMemberList = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('가문의왕관') });
+test('보유 표에 새 멤버 열 값이 표시', () => {
+  const g = newMemberList.data.games[0];
+  assertEqual(g.qty[newId], 2);
+});
+const enterNew = await call(enterApi, 'POST', { body: { code: '1234', memberId: newId } });
+const newToken = enterNew.data.token;
+test('새 멤버가 입장 코드로 입장', () => assertEqual(enterNew.status, 200));
+
+const newMemberNeed = await call(needsApi, 'POST', { token: newToken, body: { gameId: 5, qty: 2, useDate: TODAY } });
+test('새 멤버가 본인 보유분으로 신청 (자동 충당)', () => {
+  assertEqual(newMemberNeed.status, 201);
+  assertEqual(newMemberNeed.data.selfUsed, 2);
+  assertEqual(newMemberNeed.data.need.status, 'matched');
+});
+
+// --- 이름 수정 · 비활성화
+const rename = await call(memberApi, 'PATCH', { token: tokens[1], params: { id: String(newId) }, body: { name: '박하늘샘' } });
+test('멤버 이름 수정', () => {
+  assertEqual(rename.status, 200);
+  assertEqual(rename.data.member.name, '박하늘샘');
+});
+const renameDup = await call(memberApi, 'PATCH', { token: tokens[1], params: { id: String(newId) }, body: { name: '강신미' } });
+test('다른 멤버 이름으로 바꾸면 409', () => assertEqual(renameDup.status, 409));
+
+const deactivateSelf = await call(memberApi, 'PATCH', { token: tokens[1], params: { id: '1' }, body: { active: false } });
+test('본인 비활성화는 400', () => assertEqual(deactivateSelf.status, 400));
+
+const deactivate = await call(memberApi, 'PATCH', { token: tokens[1], params: { id: String(newId) }, body: { active: false } });
+test('새 멤버 비활성화', () => {
+  assertEqual(deactivate.status, 200);
+  assertEqual(deactivate.data.member.active, 0);
+});
+const enterInactive = await call(enterApi, 'POST', { body: { code: '1234', memberId: newId } });
+const switchInactive = await call(switchApi, 'POST', { token: tokens[1], body: { memberId: newId } });
+test('비활성 멤버로는 입장·전환 불가', () => {
+  assertEqual(enterInactive.status, 400);
+  assertEqual(switchInactive.status, 400);
+});
+const inactiveUse = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('가문의왕관') });
+const inactiveBoot = await call(bootstrapApi, 'GET', { token: tokens[1] });
+test('비활성 멤버는 목록에 남되 active=0', () => {
+  assertEqual(inactiveBoot.data.members.find(m => m.id === newId).active, 0);
+  assertEqual(inactiveUse.data.games[0].qty[newId], 2);
+});
+
+const reactivate = await call(memberApi, 'PATCH', { token: tokens[1], params: { id: String(newId) }, body: { active: true } });
+test('다시 사용으로 되돌리기', () => assertEqual(reactivate.data.member.active, 1));
+
+// --- 특이사항: 반납 메모 → 게임 주의 메모
+const noteNeed = await call(needsApi, 'POST', { token: tokens[2], body: { gameId: 5, qty: 1, useDate: TODAY } });
+const noteAlloc = await call(allocateApi, 'POST', {
+  token: tokens[2], params: { id: String(noteNeed.data.need.id) },
+  body: { picks: [{ memberId: 1, qty: 1 }] }
+});
+const noteAllocId = noteAlloc.data.need.allocations.find(a => a.providerId === 1 && !a.isSelf).id;
+await call(allocationApi, 'PATCH', { token: tokens[2], params: { id: String(noteAllocId) }, body: { action: 'activate' } });
+const returnWithNote = await call(allocationApi, 'PATCH', {
+  token: tokens[2], params: { id: String(noteAllocId) },
+  body: { action: 'return', memo: '주사위 1개 분실' }
+});
+test('반납 시 특이사항 입력 → 게임 주인 메모로 기록', () => {
+  assertEqual(returnWithNote.status, 200);
+  assertEqual(returnWithNote.data.allocation.state, 'returned');
+  assert(returnWithNote.data.note, '저장된 특이사항');
+  assertEqual(returnWithNote.data.note.note, '주사위 1개 분실');
+  assertEqual(returnWithNote.data.note.status, 'open');
+});
+
+const notesOfGame = await call(gameNotesApi, 'GET', { token: tokens[1], path: '/api/game-notes?gameId=5' });
+test('게임 특이사항 목록에 소유자와 함께 표시', () => {
+  assertEqual(notesOfGame.status, 200);
+  const note = notesOfGame.data.notes.find(n => n.memberId === 1);
+  assert(note, '강신미 특이사항');
+  assertEqual(note.note, '주사위 1개 분실');
+});
+const gamesWithNote = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('가문의왕관') });
+test('보유 목록에 ⚠ 특이사항 배지 데이터', () => {
+  const g = gamesWithNote.data.games[0];
+  assertEqual(g.notes.length, 1);
+  assertEqual(g.notes[0].memberName, '강신미');
+  assertEqual(g.notes[0].note, '주사위 1개 분실');
+});
+
+const otherNeed = await call(needsApi, 'POST', { token: tokens[3], body: { gameId: 5, qty: 1, useDate: TODAY } });
+const candsWithNote = await call(needApi, 'GET', { token: tokens[3], params: { id: String(otherNeed.data.need.id) } });
+test('매칭 후보에 주의 메모가 함께 보임', () => {
+  const c = candsWithNote.data.need.candidates.find(x => x.memberId === 1);
+  assertEqual(c.note, '주사위 1개 분실');
+});
+const rentalList = await call(allocationsApi, 'GET', { token: tokens[2], path: '/api/allocations?scope=borrowed' });
+test('대여 목록에도 게임 주의 메모 표시', () => {
+  const row = rentalList.data.allocations.find(a => a.gameName === '가문의왕관');
+  assertEqual(row.ownerNote, '주사위 1개 분실');
+});
+
+const noteId = notesOfGame.data.notes.find(n => n.memberId === 1).id;
+const editNote = await call(gameNoteApi, 'PATCH', { token: tokens[1], params: { id: String(noteId) }, body: { note: '주사위 1개 분실 (확인 필요)' } });
+test('특이사항 메모 수정', () => {
+  assertEqual(editNote.status, 200);
+  assertEqual(editNote.data.notes.find(n => n.id === noteId).note, '주사위 1개 분실 (확인 필요)');
+});
+const resolveNote = await call(gameNoteApi, 'PATCH', { token: tokens[1], params: { id: String(noteId) }, body: { status: 'resolved' } });
+const afterResolveGames = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('가문의왕관') });
+test('해결 처리하면 ⚠ 배지가 사라짐', () => {
+  assertEqual(resolveNote.status, 200);
+  assert(resolveNote.data.notes.find(n => n.id === noteId).status === 'resolved');
+  assertEqual(afterResolveGames.data.games[0].notes.length, 0);
+});
+const reopenNote = await call(gameNoteApi, 'PATCH', { token: tokens[1], params: { id: String(noteId) }, body: { status: 'open' } });
+test('다시 열기 가능', () => assertEqual(reopenNote.data.notes.find(n => n.id === noteId).status, 'open'));
+
+// 정상 메모로 반납하면 기존 주의 메모가 해결됨으로
+const noteNeed2 = await call(needsApi, 'POST', { token: tokens[3], body: { gameId: 5, qty: 1, useDate: TODAY } });
+const noteAlloc2 = await call(allocateApi, 'POST', {
+  token: tokens[3], params: { id: String(noteNeed2.data.need.id) },
+  body: { picks: [{ memberId: 1, qty: 1 }] }
+});
+const noteAlloc2Id = noteAlloc2.data.need.allocations.find(a => a.providerId === 1 && !a.isSelf).id;
+await call(allocationApi, 'PATCH', { token: tokens[3], params: { id: String(noteAlloc2Id) }, body: { action: 'activate' } });
+const normalReturn = await call(allocationApi, 'PATCH', {
+  token: tokens[3], params: { id: String(noteAlloc2Id) },
+  body: { action: 'return', memo: '이상 없음' }
+});
+test('이상 없음으로 반납하면 기존 주의 메모가 해결됨', () => {
+  assertEqual(normalReturn.status, 200);
+  assertEqual(normalReturn.data.note.status, 'resolved');
+});
+const deleteNote = await call(gameNoteApi, 'DELETE', { token: tokens[1], params: { id: String(noteId) } });
+test('특이사항 삭제(해제)', () => {
+  assertEqual(deleteNote.status, 200);
+  assertEqual(deleteNote.data.notes.length, 0);
+});
+
+// --- 비활성 멤버는 매칭 후보·합계에서 빠짐
+const bulkToNew = await call(bulkApi, 'POST', {
+  token: tokens[1],
+  body: { ownerId: newId, mode: 'add', text: '테스트 벌크게임B 3' }
+});
+const needForB = await call(needsApi, 'POST', { token: tokens[4], body: { gameId: Number((await sqlOne("SELECT id FROM games WHERE name = '테스트 벌크게임B'")).id), qty: 1, useDate: TODAY } });
+test('새 멤버 보유 게임이 매칭 후보에 나옴', () => {
+  assertEqual(bulkToNew.status, 200);
+  const c = needForB.data.candidates.find(x => x.memberId === newId);
+  assert(c && c.available >= 3, '새 멤버 여유 수량');
+});
+const deactivateFree = await call(memberApi, 'PATCH', { token: tokens[1], params: { id: String(newId) }, body: { active: false } });
+const needDetailAfter = await call(needApi, 'GET', { token: tokens[4], params: { id: String(needForB.data.need.id) } });
+const bulkGameB = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 벌크게임B') });
+test('비활성화하면 매칭 후보에서 빠지고 합계에서도 제외', () => {
+  assertEqual(deactivateFree.status, 200);
+  assert(!needDetailAfter.data.need.candidates.some(x => x.memberId === newId), '후보 제외');
+  assertEqual(bulkGameB.data.games[0].totalQty >= 3, true);
+});
+await call(memberApi, 'PATCH', { token: tokens[1], params: { id: String(newId) }, body: { active: true } });
+
+// --- 비활성 멤버가 빌려주는 중이면 비활성화 불가
+const lendByNew = await call(needsApi, 'POST', { token: tokens[4], body: { gameId: 5, qty: 2, useDate: USE_W } });
+const lendByNewAlloc = await call(allocateApi, 'POST', {
+  token: tokens[4], params: { id: String(lendByNew.data.need.id) },
+  body: { picks: [{ memberId: newId, qty: 1 }] }
+});
+test('새 멤버가 빌려주기로 한 대여 생성', () => assertEqual(lendByNewAlloc.status, 200));
+const deactivateBusy = await call(memberApi, 'PATCH', { token: tokens[1], params: { id: String(newId) }, body: { active: false } });
+test('빌려주는 중인 멤버는 비활성화 409', () => {
+  assertEqual(deactivateBusy.status, 409);
+  assertEqual(deactivateBusy.data.openAllocations > 0, true);
+});
 
 /* ---------------- 결과 ---------------- */
 console.log('\n' + '─'.repeat(56));

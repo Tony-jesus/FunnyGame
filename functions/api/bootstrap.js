@@ -24,7 +24,7 @@ export async function onRequestGet(context) {
     `SELECT COUNT(*) AS items,
             SUM(CASE WHEN g.kind = 'game' THEN 1 ELSE 0 END) AS games,
             SUM(CASE WHEN g.kind = 'etc' THEN 1 ELSE 0 END) AS etc,
-            (SELECT COALESCE(SUM(qty), 0) FROM holdings) AS totalQty
+            (SELECT COALESCE(SUM(h.qty), 0) FROM holdings h JOIN members m ON m.id = h.member_id WHERE COALESCE(m.active, 1) = 1) AS totalQty
        FROM games g`
   ).first();
 

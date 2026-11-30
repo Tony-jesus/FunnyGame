@@ -20,7 +20,9 @@ CREATE TABLE IF NOT EXISTS members (
   name TEXT NOT NULL UNIQUE,
   short_name TEXT,
   color TEXT,
-  sort INTEGER NOT NULL DEFAULT 0
+  sort INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS games (
@@ -62,6 +64,19 @@ CREATE TABLE IF NOT EXISTS needs (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS game_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  game_id INTEGER NOT NULL,
+  member_id INTEGER NOT NULL,          -- 게임 주인(소유자)
+  note TEXT NOT NULL,                  -- 예: 주사위 1개 분실
+  status TEXT NOT NULL DEFAULT 'open', -- open | resolved
+  source_allocation_id INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  resolved_at TEXT,
+  UNIQUE (game_id, member_id)
+);
+
 CREATE TABLE IF NOT EXISTS allocations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   need_id INTEGER NOT NULL,
@@ -81,3 +96,4 @@ CREATE INDEX IF NOT EXISTS idx_alloc_provider ON allocations(provider_member_id,
 CREATE INDEX IF NOT EXISTS idx_needs_member ON needs(member_id, use_date);
 CREATE INDEX IF NOT EXISTS idx_usage_date ON usage_log(used_on);
 CREATE INDEX IF NOT EXISTS idx_games_name ON games(name);
+CREATE INDEX IF NOT EXISTS idx_game_notes_game ON game_notes(game_id, status);

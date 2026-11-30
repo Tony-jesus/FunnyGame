@@ -2163,6 +2163,10 @@ test('상태 선택기 — 현재 상태 선택 · 3단계 옵션(반납 확인 
   for (const label of ['대여 요청', '반납 완료']) assert(lentSel.includes('>' + label + '<'), label);
   assert(!lentSel.includes('반납 확인'), '반납 확인 없음');
   assertEqual((lentSel.match(/<option /g) || []).length, 3, '옵션 3개');
+  assert(lentSel.includes('<option value="reserved" disabled>대여 요청</option>'), '대여 요청은 표시만(선택 불가)');
+  assert(lentSel.includes('<option value="active" selected>대여 중</option>'), '대여 중 선택 가능');
+  assert(lentSel.includes('<option value="returned">반납 완료</option>'), '반납 완료 선택 가능');
+  assert(borrowSel.includes('<option value="reserved" selected disabled>대여 요청</option>'), '시작 상태는 대여 요청');
   assert(borrowSel.includes('st-reserved'), '빌린 건 예약 색');
 });
 

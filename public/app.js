@@ -141,12 +141,14 @@ function allocStateLabel(state) { return ALLOC_STATE_LABELS[state] || state; }
 function statesForRelation(relation) {
   return ['reserved', 'active', 'returned'];
 }
-/** 대여 상태 선택기 (내 대여 관리) */
+/** 대여 상태 선택기 (내 대여 관리) — 신청하면 '대여 요청'으로 시작,
+ *  직접 바꿀 수 있는 것은 '대여 중'(받았을 때) · '반납 완료'(돌려줄 때) 두 가지이고
+ *  '대여 요청'은 지금 상태를 보여 주기만 합니다(선택 불가). */
 function allocStateSelectHtml(a) {
   const opts = statesForRelation(a.relation);
   if (!opts.includes(a.state)) opts.push(a.state);
   return '<select class="state-select st-' + a.state + '" data-alloc-state="' + a.id + '" data-rel="' + a.relation + '" aria-label="대여 상태">' +
-    opts.map(s => '<option value="' + s + '"' + (s === a.state ? ' selected' : '') + '>' + allocStateLabel(s) + '</option>').join('') +
+    opts.map(s => '<option value="' + s + '"' + (s === a.state ? ' selected' : '') + (s === 'reserved' ? ' disabled' : '') + '>' + allocStateLabel(s) + '</option>').join('') +
     '</select>';
 }
 function claimText(claims) {

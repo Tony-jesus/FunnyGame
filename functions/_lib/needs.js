@@ -70,6 +70,7 @@ export async function needDetail(db, needId, options) {
     returnedAt: a.returned_at,
     createdAt: a.created_at,
     updatedAt: a.updated_at,
+    changedKst: kstStamp(a.updated_at || a.created_at),
     isSelf: a.provider_member_id === need.member_id
   }));
 

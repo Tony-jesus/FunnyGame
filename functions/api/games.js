@@ -2,10 +2,10 @@
  * GET  /api/games — 보유 보드게임 목록 (검색·분류 필터·5명 수량·실시간 가용 수량)
  * POST /api/games — 새 게임(또는 기타 물품) 추가 + 내 보유 수량 설정
  */
-import { openDb, listMembers, busyMap, claimsMap, availableQty } from '../_lib/db.js';
+import { openDb, listMembers, busyMap, claimsMap, availableQty, getMember } from '../_lib/db.js';
 import { notesForGames } from '../_lib/notes.js';
 import { requireMember } from '../_lib/session.js';
-import { json, fail, readJson, cleanText, todayKst, isValidDate, clampInt } from '../_lib/http.js';
+import { json, fail, readJson, cleanText, todayKst, isValidDate, clampInt, kstStamp } from '../_lib/http.js';
 
 function likeEscape(text) {
   return String(text).replace(/[\\%_]/g, ch => '\\' + ch);
@@ -24,6 +24,7 @@ export async function onRequestGet(context) {
   const category = cleanText(url.searchParams.get('category'), 30);
   const kind = cleanText(url.searchParams.get('kind'), 10) || 'all';
   const mine = url.searchParams.get('mine') === '1';
+  const onlyNew = url.searchParams.get('origin') === 'user';
   const limit = clampInt(url.searchParams.get('limit'), 1, 200, 40);
   const offset = clampInt(url.searchParams.get('offset'), 0, 100000, 0);
   const dateParam = url.searchParams.get('date') || '';
@@ -48,33 +49,47 @@ export async function onRequestGet(context) {
     where.push('EXISTS (SELECT 1 FROM holdings h WHERE h.game_id = g.id AND h.member_id = ? AND h.qty > 0)');
     params.push(auth.session.memberId);
   }
+  if (onlyNew) {
+    where.push("COALESCE(g.origin, 'seed') = 'user'");
+  }
   const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
 
   const countRow = await db.prepare('SELECT COUNT(*) AS n FROM games g' + whereSql).bind(...params).first();
   const total = countRow ? Number(countRow.n) || 0 : 0;
 
   const rows = await db.prepare(
-    `SELECT g.id, g.name, g.category, g.subcategory, g.kind
+    `SELECT g.id, g.name, g.category, g.subcategory, g.kind,
+            g.created_by, g.created_at, COALESCE(g.origin, 'seed') AS origin
        FROM games g${whereSql}
-      ORDER BY g.name COLLATE NOCASE
+      ORDER BY ${onlyNew ? 'g.created_at DESC, g.id DESC' : 'g.name COLLATE NOCASE'}
       LIMIT ? OFFSET ?`
   ).bind(...params, limit, offset).all();
   const games = rows.results || [];
   const ids = games.map(g => g.id);
 
   const holdings = new Map();
+  const firstAdded = new Map();   // gameId → 이 게임을 처음 등록한 소유자
   if (ids.length) {
     const hRows = await db.prepare(
-      'SELECT game_id, member_id, qty FROM holdings WHERE game_id IN (' + ids.map(() => '?').join(',') + ')'
+      'SELECT game_id, member_id, qty, added_at, added_by FROM holdings WHERE game_id IN (' + ids.map(() => '?').join(',') + ')'
     ).bind(...ids).all();
     for (const row of hRows.results || []) {
-      holdings.set(row.game_id + ':' + row.member_id, Number(row.qty) || 0);
+      const qty = Number(row.qty) || 0;
+      holdings.set(row.game_id + ':' + row.member_id, qty);
+      if (qty <= 0) continue;
+      const prev = firstAdded.get(row.game_id);
+      const at = row.added_at || '';
+      if (!prev || (at && (!prev.addedAt || at < prev.addedAt))) {
+        firstAdded.set(row.game_id, { memberId: Number(row.member_id), addedAt: at, addedBy: row.added_by });
+      }
     }
   }
   const busy = await busyMap(db, date, ids);
   const claims = await claimsMap(db, date, ids);
   const noteMap = await notesForGames(db, ids);
+  const whereabouts = await whereaboutsMap(db, ids);
   const members = await listMembers(db);
+  const nameById = new Map(members.map(m => [m.id, m.name]));
 
   const items = games.map(g => {
     const qtyBy = {};
@@ -87,17 +102,28 @@ export async function onRequestGet(context) {
       availableBy[m.id] = Math.max(0, qty - used);
       if (m.active) totalQty += qty;
     }
+    const first = firstAdded.get(g.id) || null;
+    const addedById = first && first.addedBy ? Number(first.addedBy) : (g.created_by ? Number(g.created_by) : null);
+    const firstOwnerId = first ? first.memberId : addedById;
     return {
       id: g.id,
       name: g.name,
       category: g.category || null,
       subcategory: g.subcategory || null,
       kind: g.kind,
+      origin: g.origin === 'user' ? 'user' : 'seed',
+      addedAt: g.created_at || null,
+      addedAtKst: kstStamp(g.created_at),
+      addedBy: addedById,
+      addedByName: addedById ? (nameById.get(addedById) || null) : null,
+      firstOwnerId: firstOwnerId || null,
+      firstOwnerName: firstOwnerId ? (nameById.get(firstOwnerId) || null) : null,
       qty: qtyBy,
       available: availableBy,
       totalQty,
       myAvailable: availableBy[auth.session.memberId] || 0,
       claims: claims.get(g.id) || [],
+      whereabouts: whereabouts.get(g.id) || [],
       notes: (noteMap.get(g.id) || []).map(n => ({
         id: n.id, memberId: n.memberId, memberName: n.memberName, color: n.memberColor,
         note: n.note, updatedAt: n.updatedAt
@@ -115,6 +141,51 @@ export async function onRequestGet(context) {
     games: items,
     categories: await categoryCounts(db)
   });
+}
+
+/**
+ * 현 위치 — 지금 밖으로 나가 있거나(대여 중) 나갈 예정(대여 요청)인 건.
+ *   · 내가 내 것을 쓰는 건(본인)은 '이동'이 아니므로 뺍니다.
+ * → [{ allocationId, state, qty, holderId, holderName, ownerId, ownerName,
+ *      useDate, dueDate, when, whenKst }]
+ */
+async function whereaboutsMap(db, gameIds) {
+  const map = new Map();
+  if (!Array.isArray(gameIds) || !gameIds.length) return map;
+  const rows = await db.prepare(
+    `SELECT a.id, a.qty, a.state, a.due_date, a.created_at, a.updated_at,
+            n.game_id, n.use_date, n.member_id AS holder_id, n.created_at AS need_created_at,
+            hm.name AS holder_name, a.provider_member_id AS owner_id, om.name AS owner_name
+       FROM allocations a
+       JOIN needs n ON n.id = a.need_id
+       JOIN members hm ON hm.id = n.member_id
+       JOIN members om ON om.id = a.provider_member_id
+      WHERE a.state IN ('reserved', 'active')
+        AND n.status <> 'cancelled'
+        AND n.member_id <> a.provider_member_id
+        AND n.game_id IN (` + gameIds.map(() => '?').join(',') + `)
+      ORDER BY CASE WHEN a.state = 'active' THEN 0 ELSE 1 END, n.use_date, a.id`
+  ).bind(...gameIds).all();
+  for (const row of rows.results || []) {
+    const gameId = Number(row.game_id);
+    const active = row.state === 'active';
+    const when = active ? (row.updated_at || row.created_at) : row.created_at;
+    if (!map.has(gameId)) map.set(gameId, []);
+    map.get(gameId).push({
+      allocationId: Number(row.id),
+      state: active ? 'active' : 'reserved',
+      qty: Number(row.qty) || 0,
+      holderId: Number(row.holder_id),
+      holderName: row.holder_name,
+      ownerId: Number(row.owner_id),
+      ownerName: row.owner_name,
+      useDate: row.use_date || null,
+      dueDate: row.due_date || null,
+      when: when || null,
+      whenKst: kstStamp(when)
+    });
+  }
+  return map;
 }
 
 async function categoryCounts(db) {
@@ -145,6 +216,17 @@ export async function onRequestPost(context) {
     return fail('보유 수량은 0~999 사이 정수로 입력해 주세요.', 400);
   }
 
+  // 소유자 — 지정하지 않으면 지금 들어온 본인
+  let ownerId = auth.session.memberId;
+  if (body.ownerId !== undefined && body.ownerId !== null && body.ownerId !== '') {
+    const picked = Number(body.ownerId);
+    if (!Number.isInteger(picked) || picked <= 0) return fail('소유자 이름을 다시 골라 주세요.', 400, { code: 'invalid_owner' });
+    ownerId = picked;
+  }
+  const owner = await getMember(db, ownerId);
+  if (!owner) return fail('없는 멤버입니다.', 400, { code: 'invalid_owner' });
+  if (!owner.active) return fail('비활성화된 멤버입니다. 다른 소유자를 골라 주세요.', 400, { code: 'invalid_owner' });
+
   const existing = await db.prepare('SELECT id, name FROM games WHERE name = ?').bind(name).first();
   if (existing) {
     return fail('이미 목록에 있는 게임입니다: ' + existing.name, 409, { code: 'duplicate', gameId: existing.id });
@@ -152,19 +234,26 @@ export async function onRequestPost(context) {
 
   const now = new Date().toISOString();
   const inserted = await db.prepare(
-    'INSERT INTO games (name, category, subcategory, kind, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).bind(name, category, subcategory, kind, auth.session.memberId, now).run();
+    'INSERT INTO games (name, category, subcategory, kind, created_by, created_at, origin) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(name, category, subcategory, kind, auth.session.memberId, now, 'user').run();
   const gameId = inserted && inserted.meta ? Number(inserted.meta.last_row_id) : null;
   if (!gameId) return fail('게임을 저장하지 못했습니다.', 500);
 
   if (qty > 0) {
-    await db.prepare('INSERT OR REPLACE INTO holdings (game_id, member_id, qty, updated_at) VALUES (?, ?, ?, ?)')
-      .bind(gameId, auth.session.memberId, qty, now).run();
+    await db.prepare(
+      'INSERT INTO holdings (game_id, member_id, qty, updated_at, added_at, added_by) VALUES (?, ?, ?, ?, ?, ?)\n' +
+      'ON CONFLICT(game_id, member_id) DO UPDATE SET qty = excluded.qty, updated_at = excluded.updated_at,\n' +
+      '  added_at = COALESCE(holdings.added_at, excluded.added_at), added_by = COALESCE(holdings.added_by, excluded.added_by)'
+    ).bind(gameId, ownerId, qty, now, now, auth.session.memberId).run();
   }
 
   return json({
     ok: true,
-    game: { id: gameId, name, category, subcategory, kind, qty, available: qty },
-    myAvailable: qty
+    game: {
+      id: gameId, name, category, subcategory, kind, qty, available: qty,
+      ownerId, ownerName: owner.name, origin: 'user', addedAt: now, addedAtKst: kstStamp(now)
+    },
+    owner: { id: owner.id, name: owner.name },
+    myAvailable: ownerId === auth.session.memberId ? qty : 0
   }, 201);
 }

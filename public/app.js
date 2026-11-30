@@ -12,12 +12,16 @@ const state = {
   stats: null,
   categories: [],
   tab: 'needs',
-  games: { items: [], total: 0, offset: 0, limit: 40, q: '', category: '전체', kind: 'all', mine: false, date: '' },
+  games: { items: [], total: 0, offset: 0, limit: 40, q: '', category: '전체', kind: 'all', mine: false, addedOnly: false, date: '' },
   needs: [],
   needsView: 'mine',
   board: { from: '', to: '', range: 'all', status: 'all', memberId: 0, data: null },
   week: null,
   weekDate: todayISO(),
+  weekMonth: todayISO().slice(0, 7),
+  needDate: todayISO(),
+  needMonth: todayISO().slice(0, 7),
+  boardMonth: todayISO().slice(0, 7),
   rentals: [],
   rentalScope: 'all',
   history: { year: null, month: new Date().getMonth() + 1, data: null },
@@ -52,6 +56,63 @@ function fmtShort(iso) {
   if (!iso) return '';
   const d = new Date(iso + 'T00:00:00');
   return (d.getMonth() + 1) + '/' + d.getDate();
+}
+/* ---- 달력 · 월별 월요일 주차 ---- */
+function monthKeyOf(iso) {
+  const s = String(iso || '');
+  return /^\d{4}-\d{2}/.test(s) ? s.slice(0, 7) : todayISO().slice(0, 7);
+}
+function monthLabel(key) {
+  const parts = String(key || '').split('-');
+  return parts[0] + '년 ' + Number(parts[1]) + '월';
+}
+function shiftMonth(key, delta) {
+  const parts = String(key || monthKeyOf(todayISO())).split('-').map(Number);
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1 + Number(delta || 0), 1));
+  return d.toISOString().slice(0, 7);
+}
+/** 그 달에 들어 있는 월요일들 (예: 2026-12 → 12/7, 12/14, 12/21, 12/28) */
+function mondaysOfMonth(key) {
+  const parts = String(key || '').split('-').map(Number);
+  const year = parts[0], month = parts[1];
+  if (!year || !month) return [];
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const out = [];
+  for (let day = 1; day <= lastDay; day++) {
+    const d = new Date(Date.UTC(year, month - 1, day));
+    if (d.getUTCDay() === 1) out.push(d.toISOString().slice(0, 10));
+  }
+  return out;
+}
+/** 월요일 → '12월 1주 (12/7 월)' */
+function weekChipLabel(monday, index) {
+  return Number(monday.slice(5, 7)) + '월 ' + (index + 1) + '주' +
+    '<span class="week-chip-date">(' + Number(monday.slice(5, 7)) + '/' + Number(monday.slice(8, 10)) + ' 월)</span>';
+}
+/**
+ * 월 선택 + 그 달의 월요일 주차 버튼 묶음
+ * opts: { month, selected, pick, nav, today, todayLabel }
+ */
+function weekPickerHtml(opts) {
+  const o = opts || {};
+  const month = o.month || monthKeyOf(todayISO());
+  const thisMonday = mondayOf(todayISO());
+  const mondays = mondaysOfMonth(month);
+  const chips = mondays.map((monday, i) =>
+    '<button class="chip week-chip ' + (o.selected === monday ? 'active' : '') + '" data-action="' + esc(o.pick) + '" data-date="' + monday + '">' +
+      weekChipLabel(monday, i) +
+      (monday === thisMonday ? '<span class="badge info">이번 주</span>' : '') +
+    '</button>'
+  ).join('');
+  return '<div class="week-picker">' +
+    '<div class="month-nav">' +
+      '<button class="btn small" data-action="' + esc(o.nav) + '" data-dir="-1" aria-label="이전 달">‹</button>' +
+      '<b class="month-label">' + esc(monthLabel(month)) + '</b>' +
+      '<button class="btn small" data-action="' + esc(o.nav) + '" data-dir="1" aria-label="다음 달">›</button>' +
+      (o.today ? '<button class="btn small text" data-action="' + esc(o.today) + '">' + esc(o.todayLabel || '이번 주로') + '</button>' : '') +
+    '</div>' +
+    '<div class="chip-row week-chips">' + (chips || '<span class="small muted">이 달에는 월요일 주차가 없습니다.</span>') + '</div>' +
+  '</div>';
 }
 function esc(s) {
   return String(s === undefined || s === null ? '' : s)
@@ -190,7 +251,7 @@ function logout(silent) {
 const TAB_TITLES = {
   holds: ['전체 보유 게임 현황 (추가 가능)', '멤버별 보유 수량과 실시간 가용 수량을 한눈에 보고, 새 게임·수량도 바로 추가합니다.'],
   needs: ['필요 신청 · 매칭', '필요한 게임과 수량을 올리면 내 보유분부터 차감하고, 부족한 만큼 다른 사람에게 받습니다.'],
-  week: ['이번 주 모임', '이번 주에 주고받을 게임과 반납할 게임을 모아 봅니다.'],
+  week: ['이번 주 대여 및 반납', '이번 주에 대여해 줄 게임과 대여받을 게임, 반납할 게임을 모아 봅니다.'],
   rentals: ['대여 관리', '받은 게임·빌려준 게임의 상태를 바꾸고 기간을 연장합니다.'],
   history: ['사용 이력', '연·월·주별로 누가 어떤 게임을 썼는지 봅니다.'],
   settings: ['설정', '입장 코드와 멤버 정보를 관리합니다.']
@@ -239,7 +300,6 @@ function pageHead(tab, right) {
 function renderHolds(main) {
   const g = state.games;
   main.innerHTML = pageHead('holds',
-      '<button class="btn" data-action="bulk-open">텍스트로 일괄 등록</button>' +
       '<button class="btn" data-action="add-game">＋ 게임 추가</button>') +
     '<div class="hero-search"><div class="searchbar">' +
       '<svg class="ico" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5Zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"/></svg>' +
@@ -252,6 +312,7 @@ function renderHolds(main) {
       '</div>' +
       '<div class="toolbar-right">' +
         '<label class="switchline"><input type="checkbox" id="mineOnly" ' + (g.mine ? 'checked' : '') + '> 내 보유만</label>' +
+        '<label class="switchline"><input type="checkbox" id="addedOnly" ' + (g.addedOnly ? 'checked' : '') + '> 새로 추가만</label>' +
         '<select class="plain" id="kindFilter">' +
           '<option value="all"' + (g.kind === 'all' ? ' selected' : '') + '>게임 + 기타</option>' +
           '<option value="game"' + (g.kind === 'game' ? ' selected' : '') + '>보드게임만</option>' +
@@ -307,19 +368,55 @@ function gamesRows() {
       return '<td><span class="qty ' + (qty ? '' : 'zero') + '">' + qty + '</span>' + availLine + '</td>';
     }).join('');
     const cat = [item.category, item.subcategory].filter(Boolean).join(' · ') || (item.kind === 'etc' ? '기타 물품' : '미분류');
+    const addedLine = addedLineHtml(item);
     const notes = item.notes || [];
     const noteHtml = notes.length
       ? '<button class="note-chip" data-action="open-notes" data-id="' + item.id + '" data-name="' + esc(item.name) + '" title="특이사항 보기">⚠ ' + esc(notes[0].note.slice(0, 20)) + (notes[0].note.length > 20 ? '…' : '') + ' <span>' + esc(notes[0].memberName) + (notes.length > 1 ? ' +' + (notes.length - 1) : '') + '</span></button>'
       : '';
     return '<tr>' +
       '<td class="name">' + esc(item.name) + noteHtml +
-        ((item.claims || []).length ? '<span class="claim-line">선점: ' + claimText(item.claims) + '</span>' : '') +
+        addedLine +
+        whereaboutsHtml(item) +
+        selfClaimHtml(item) +
         '<span class="cat">' + esc(cat) + '</span></td>' +
       cells +
       '<td><span class="qty">' + item.totalQty + '</span></td>' +
       '<td><button class="btn xs tonal" data-action="need-game" data-id="' + item.id + '" data-name="' + esc(item.name) + '">신청</button></td>' +
     '</tr>';
   }).join('');
+}
+
+/** 새로 추가한 게임의 추가 일시 · 최조 등록 소유자 (시트 603종은 표시하지 않습니다) */
+function addedLineHtml(item) {
+  if (!item || item.origin !== 'user') return '';
+  const when = item.addedAtKst || '';
+  const who = item.firstOwnerName || item.addedByName || '';
+  if (!when && !who) return '';
+  return '<span class="added-line" title="이 사이트에서 처음 추가한 시각과 그 소유자">추가: ' + esc(when) +
+    (who ? ' · 최초 소유자 ' + esc(who) : '') + '</span>';
+}
+
+/** 📍 현 위치 — 지금 대여 중이거나 대여 요청된 건을 게임 이름 아래에 표시 */
+function whereaboutsHtml(item) {
+  const list = item.whereabouts || [];
+  if (!list.length) return '';
+  return list.map(w => {
+    const parts = [esc(w.ownerName) + ' 소유 ' + w.qty + '개'];
+    if (w.whenKst) parts.push(esc(w.whenKst));
+    if (w.state === 'active') {
+      if (w.dueDate) parts.push('반납 ' + fmtShort(w.dueDate));
+      return '<span class="where-line active">📍 현 위치: ' + esc(w.holderName) + ' 대여 중 (' + parts.join(' · ') + ')</span>';
+    }
+    if (w.useDate) parts.push('사용 ' + fmtShort(w.useDate));
+    return '<span class="where-line">📍 대여 요청: ' + esc(w.holderName) + ' (' + parts.join(' · ') + ')</span>';
+  }).join('');
+}
+
+/** 내가 내 보유분을 쓰는 건은 이동이 아니라서 따로 한 줄로만 표시 */
+function selfClaimHtml(item) {
+  const mine = (item.claims || []).filter(c => c.isSelf);
+  if (!mine.length) return '';
+  return '<span class="claim-line">내 사용: ' + claimText(mine) + '</span>';
 }
 
 function gamesPager() {
@@ -360,6 +457,8 @@ function bindHoldsInputs() {
   if (mine) mine.addEventListener('change', () => { state.games.mine = mine.checked; state.games.offset = 0; loadGames(); });
   const kind = $('#kindFilter');
   if (kind) kind.addEventListener('change', () => { state.games.kind = kind.value; state.games.offset = 0; loadGames(); });
+  const added = $('#addedOnly');
+  if (added) added.addEventListener('change', () => { state.games.addedOnly = added.checked; state.games.offset = 0; loadGames(); });
 }
 
 async function loadGames(extra) {
@@ -369,6 +468,7 @@ async function loadGames(extra) {
     q: g.q, category: g.category, kind: g.kind, limit: String(g.limit), offset: String(g.offset), date: todayISO()
   });
   if (g.mine) params.set('mine', '1');
+  if (g.addedOnly) params.set('origin', 'user');
   try {
     const data = await api('games?' + params.toString());
     state.games.items = data.games || [];
@@ -461,19 +561,24 @@ function shortageBodyHtml(d) {
 /* ---------------- 게임 추가 / 수량 수정 ---------------- */
 function openAddGame() {
   const cats = state.categories.filter(c => c.name && c.name !== '미분류').map(c => '<option value="' + esc(c.name) + '">' + esc(c.name) + '</option>').join('');
+  const owners = activeMembers().map(m =>
+    '<option value="' + m.id + '"' + (m.id === state.me.id ? ' selected' : '') + '>' + esc(m.name) + (m.id === state.me.id ? ' (나)' : '') + '</option>'
+  ).join('');
   openModal(
     '<div class="modal-head"><h2>새 게임 추가</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
     '<form id="addGameForm"><div class="modal-body">' +
-      '<div class="form-row"><label for="agName">이름</label><input class="input" id="agName" maxlength="80" placeholder="예: 윙스팬" required></div>' +
+      '<div class="form-row"><label for="agName">게임 이름</label><input class="input" id="agName" maxlength="80" placeholder="예: 윙스팬" required></div>' +
       '<div class="form-2">' +
         '<div class="form-row"><label for="agKind">종류</label><select class="input" id="agKind"><option value="game">보드게임</option><option value="etc">기타 물품(주사위·매트 등)</option></select></div>' +
         '<div class="form-row"><label for="agCategory">주제 분류</label><select class="input" id="agCategory"><option value="">미분류</option>' + cats + '</select></div>' +
       '</div>' +
       '<div class="form-2">' +
         '<div class="form-row"><label for="agSub">소분류 (선택)</label><input class="input" id="agSub" maxlength="40" placeholder="예: 수연산"></div>' +
-        '<div class="form-row"><label for="agQty">내 보유 수량</label><input class="input" id="agQty" type="number" min="0" max="999" value="1"></div>' +
+        '<div class="form-row"><label for="agQty">보유 수량</label><input class="input" id="agQty" type="number" min="0" max="999" value="1"></div>' +
       '</div>' +
-      '<p class="small muted">이미 있는 이름이면 추가되지 않습니다. 그때는 목록에서 내 수량을 고쳐 주세요.</p>' +
+      '<div class="form-row"><label for="agOwner">소유자 이름</label><select class="input" id="agOwner">' + owners + '</select>' +
+        '<p class="small muted" style="margin-top:4px">이 게임을 가진 사람을 골랐습니다. 기본은 지금 본인입니다.</p></div>' +
+      '<p class="small muted">이미 있는 이름이면 추가되지 않습니다. 그때는 목록에서 소유자 수량을 고쳐 주세요. 추가한 시각과 최초 소유자는 목록에 자동으로 남습니다.</p>' +
     '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button><button class="btn filled" type="submit">추가</button></div></form>',
     { wide: false }
   );
@@ -518,8 +623,9 @@ function needsMineHtml() {
           '</div><p class="small muted" id="needGameInfo">보유 목록에서 게임을 골라 주세요.</p></div>' +
           '<div class="form-2">' +
             '<div class="form-row"><label for="needQty">필요 수량</label><input class="input" id="needQty" type="number" min="1" max="99" value="1" required></div>' +
-            '<div class="form-row"><label for="needDate">사용 날짜</label><input class="input" id="needDate" type="date" value="' + todayISO() + '" required></div>' +
+            '<div class="form-row"><label for="needDate">사용 날짜</label><input class="input" id="needDate" type="date" value="' + esc(state.needDate || todayISO()) + '" required></div>' +
           '</div>' +
+          '<div class="form-row"><label>주차로 빠르게 고르기</label><div id="needWeekPicks">' + needWeekPickerHtml() + '</div></div>' +
           '<div class="form-row"><label for="needMemo">메모 (선택)</label><input class="input" id="needMemo" maxlength="200" placeholder="예: 3학년 수업, 모임일"></div>' +
           '<div class="form-actions"><button class="btn filled" type="submit">신청하기</button></div>' +
         '</form>' +
@@ -548,6 +654,7 @@ function needsBoardHtml() {
         '<button class="btn small text" data-action="board-refresh">새로고침</button>' +
       '</div>' +
     '</div>' +
+    '<div id="boardWeekPicks">' + boardWeekPickerHtml() + '</div>' +
     '<div class="chip-row" id="boardStatusChips">' + boardStatusChips() + '</div>' +
     '<div class="chip-row member-chips" id="boardMemberChips">' + boardMemberChips() + '</div>' +
     '<div class="board-totals" id="boardTotals">' + boardTotalsHtml() + '</div>' +
@@ -651,6 +758,7 @@ function paintBoard() {
   const groups = $('#boardGroups'); if (groups) groups.innerHTML = boardGroupsHtml();
   const from = $('#boardFrom'); if (from && from.value !== state.board.from) from.value = state.board.from;
   const to = $('#boardTo'); if (to && to.value !== state.board.to) to.value = state.board.to;
+  const picks = $('#boardWeekPicks'); if (picks) picks.innerHTML = boardWeekPickerHtml();
 }
 
 function boardRangeFor(kind) {
@@ -658,6 +766,19 @@ function boardRangeFor(kind) {
   if (kind === 'next') { const start = addDays(mondayOf(todayISO()), 7); return { from: start, to: addDays(start, 6) }; }
   if (kind === 'custom') return { from: state.board.from, to: state.board.to };
   return { from: '', to: '' };
+}
+
+/** 전체 멤버 현황 — 그 달의 월요일 주차 버튼 */
+function boardWeekPickerHtml() {
+  const selected = state.board.from ? mondayOf(state.board.from) : '';
+  return weekPickerHtml({
+    month: state.boardMonth,
+    selected,
+    pick: 'board-week',
+    nav: 'board-month',
+    today: 'board-this',
+    todayLabel: '이번 주'
+  });
 }
 
 async function loadBoard() {
@@ -774,6 +895,28 @@ function bindNeedForm() {
   });
   const form = $('#needForm');
   if (form) form.addEventListener('submit', onNeedSubmit);
+  const date = $('#needDate');
+  if (date) date.addEventListener('change', () => {
+    state.needDate = date.value || todayISO();
+    state.needMonth = monthKeyOf(state.needDate);
+    refreshNeedWeekPicks();
+  });
+}
+
+/** 사용 날짜 — 그 달의 월요일 주차 버튼 */
+function needWeekPickerHtml() {
+  return weekPickerHtml({
+    month: state.needMonth,
+    selected: mondayOf(state.needDate || todayISO()),
+    pick: 'need-pick',
+    nav: 'need-month',
+    today: 'need-today',
+    todayLabel: '이번 주'
+  });
+}
+function refreshNeedWeekPicks() {
+  const box = $('#needWeekPicks');
+  if (box) box.innerHTML = needWeekPickerHtml();
 }
 
 function renderCombo(items) {
@@ -975,50 +1118,40 @@ function openNoteEdit(note) {
 }
 
 /* =====================================================================
-   이번 주 모임
+   이번 주 대여 및 반납
    ===================================================================== */
 function renderWeek(main) {
   const w = state.week;
   if (!w) { main.innerHTML = pageHead('week') + '<div class="empty">불러오는 중…</div>'; return; }
   const isThisWeek = w.weekStart === mondayOf(todayISO());
+  if (!state.weekMonth) state.weekMonth = monthKeyOf(w.weekStart || todayISO());
   main.innerHTML = pageHead('week') +
-    '<div class="week-nav">' +
-      '<button class="btn small" data-action="week-move" data-dir="-7">‹ 이전 주</button>' +
-      '<span class="week-label">' + fmtDate(w.weekStart) + ' ~ ' + fmtDate(w.weekEnd) + (isThisWeek ? ' <span class="badge info">이번 주</span>' : '') + '</span>' +
-      '<button class="btn small" data-action="week-move" data-dir="7">다음 주 ›</button>' +
-      '<button class="btn small text" data-action="week-move" data-dir="0">이번 주로</button>' +
-    '</div>' +
+    weekPickerHtml({
+      month: state.weekMonth,
+      selected: mondayOf(w.weekStart || state.weekDate || todayISO()),
+      pick: 'week-pick',
+      nav: 'week-month',
+      today: 'week-today',
+      todayLabel: '이번 주로'
+    }) +
+    '<p class="week-label" style="margin:2px 0 14px">' + fmtDate(w.weekStart) + ' ~ ' + fmtDate(w.weekEnd) +
+      (isThisWeek ? ' <span class="badge info">이번 주</span>' : '') + '</p>' +
     '<div class="week-grid">' +
-      weekCard('내가 줄 게임', w.giving, '내가 가져갈 게임을 받는 사람별로 봅니다. (소유자 → 받는 사람)', 'giving') +
-      weekCard('내가 받을 게임', w.receiving, '받을 게임을 주는 사람(소유자)별로 봅니다.', 'receiving') +
-      weekCard('내가 반납할 게임', w.returnToGive, '소유자에게 돌려줄 게임입니다. 기한이 이번 주까지인 것.', 'returnToGive') +
-      weekCard('돌려받을 게임', w.returnToGet, '다른 사람이 내게 돌려줘야 하는 게임입니다. (내 소유)', 'returnToGet') +
+      weekCard('대여해 줄 게임', w.giving, '내가 빌려줄 게임을 받는 사람별로 봅니다. (소유자 → 받는 사람)', 'giving') +
+      weekCard('대여받을 게임', w.receiving, '다른 사람에게 빌릴 게임을 주는 사람(소유자)별로 봅니다.', 'receiving') +
+      weekCard('반납할 게임', w.returnToGive, '다른 사람에게 빌린 게임 중 이번 주까지 돌려줄 게임입니다.', 'returnToGive') +
+      weekCard('돌려받을 게임', w.returnToGet, '내가 빌려준 게임 중 이번 주에 돌려받을 게임입니다. (내 소유)', 'returnToGet') +
     '</div>' +
     (w.selfUse && w.selfUse.length
-      ? '<div class="card" style="margin-top:16px"><div class="card-head" style="justify-content:flex-start;gap:8px">' + weekStamp('now') + '<h3>내가 쓸 게임 (내 보유분)</h3></div>' +
+      ? '<div class="card" style="margin-top:16px"><div class="card-head" style="justify-content:flex-start;gap:8px">' + weekUseBadge(false) + '<h3>내가 쓸 게임 (내 보유분)</h3></div>' +
         w.selfUse.map(i => '<div class="witem"><span class="g">' + esc(i.gameName) + '</span><span class="badge info">' + i.qty + '개</span><span class="due">' + fmtDate(i.useDate) + '</span></div>').join('') +
         '</div>'
       : '');
 }
 
-/** 카드 제목 앞 시점 배지 — 이번 주(주고받기) / 지난주(반납·회수) 구분 */
-function weekStamp(kind) {
-  const thisStart = mondayOf(todayISO());
-  const start = (state.week && state.week.weekStart) || thisStart;
-  const diff = Math.round((new Date(start + 'T00:00:00') - new Date(thisStart + 'T00:00:00')) / (7 * 86400000));
-  let text = '';
-  let cls = 'info';
-  if (kind === 'now') {
-    if (diff === 0) { text = '이번 주'; cls = 'info'; }
-    else if (diff === 1) { text = '다음 주'; cls = 'info'; }
-    else if (diff === -1) { text = '지난주'; cls = 'warn'; }
-    else { text = fmtShort(start) + ' 주'; cls = 'info'; }
-  } else {
-    if (diff === 0) { text = '지난주'; cls = 'warn'; }
-    else if (diff === 1) { text = '이번 주'; cls = 'info'; }
-    else { text = '이전 대여'; cls = 'sheet'; }
-  }
-  return '<span class="badge week-stamp ' + cls + '">' + esc(text) + '</span>';
+/** 카드 앞 상태 배지 — 아직 나가기 전(사용할 예정) / 이미 반납·회수(사용 완료) */
+function weekUseBadge(done) {
+  return '<span class="badge week-stamp ' + (done ? 'week-done' : 'week-plan') + '">' + (done ? '사용 완료' : '사용할 예정') + '</span>';
 }
 
 function weekCard(title, groups, hint, kind) {
@@ -1026,7 +1159,8 @@ function weekCard(title, groups, hint, kind) {
   const role = kind === 'giving' ? '받는 사람' : kind === 'receiving' ? '주는 사람' : kind === 'returnToGive' ? '반납 대상' : '돌려줄 사람';
   let body;
   if (!groups || !groups.length) {
-    body = '<div class="empty" style="padding:24px 8px">' + (kind === 'giving' ? '가져갈 게임이 없습니다.' : kind === 'receiving' ? '받을 게임이 없습니다.' : '해당하는 게임이 없습니다.') + '</div>';
+    body = '<div class="empty" style="padding:24px 8px">' +
+      (kind === 'giving' ? '대여해 줄 게임이 없습니다.' : kind === 'receiving' ? '대여받을 게임이 없습니다.' : kind === 'returnToGive' ? '반납할 게임이 없습니다.' : '돌려받을 게임이 없습니다.') + '</div>';
   } else {
     body = groups.map(g => '<div class="wgroup">' +
       '<div class="who"><span class="tiny muted">' + role + '</span> ' + avatar(g.memberId) + esc(g.name) + (g.overdue ? ' ' + badge('overdue') : '') + '</div>' +
@@ -1042,6 +1176,14 @@ function weekCard(title, groups, hint, kind) {
           : kind === 'returnToGet'
           ? '<button class="btn xs tonal" data-action="week-return" data-id="' + i.allocationId + '" data-label="돌려받았음" data-dir="get"' +
             ' data-game="' + esc(i.gameName) + '" data-qty="' + i.qty + '" data-owner="' + esc(owner) + '" data-target="' + esc(target) + '">돌려받았음</button>'
+          : kind === 'giving'
+          ? (i.state === 'active'
+            ? badge('active', '전달됨')
+            : '<button class="btn xs tonal" data-action="week-activate" data-id="' + i.allocationId + '" data-label="전달 완료">전달 완료</button>')
+          : kind === 'receiving'
+          ? (i.state === 'active'
+            ? badge('active', '수령됨')
+            : '<button class="btn xs tonal" data-action="week-activate" data-id="' + i.allocationId + '" data-label="수령 완료">수령 완료</button>')
           : '';
         return '<div class="witem">' +
           '<span class="g"><span class="owner">' + esc(owner) + ' 님 소유</span> · ' + esc(i.gameName) +
@@ -1055,7 +1197,7 @@ function weekCard(title, groups, hint, kind) {
       }).join('') + '</div></div>').join('');
   }
   const isReturn = kind === 'returnToGive' || kind === 'returnToGet';
-  return '<div class="week-card"><div class="head">' + weekStamp(isReturn ? 'prev' : 'now') + '<b>' + title + '</b>' + badge(isReturn ? 'warn' : 'info', count + '건') + '</div>' +
+  return '<div class="week-card"><div class="head">' + weekUseBadge(isReturn) + '<b>' + title + '</b>' + badge(isReturn ? 'warn' : 'info', count + '건') + '</div>' +
     '<div class="body"><p class="small muted" style="margin:6px 0 2px">' + hint + '</p>' + body + '</div></div>';
 }
 
@@ -1071,6 +1213,7 @@ async function loadWeek(date) {
     const data = await api('week?date=' + encodeURIComponent(date || todayISO()));
     state.week = data;
     state.weekDate = data.date;
+    state.weekMonth = monthKeyOf(data.weekStart || data.date);
     if (state.tab === 'week') render();
   } catch (err) { toast(err.message, 'error'); }
 }
@@ -1239,7 +1382,7 @@ function memberAdminHtml() {
   return '<div class="card" style="margin-top:16px">' +
     '<div class="card-head"><h3>멤버 관리</h3>' +
       '<button class="btn small tonal" data-action="member-add">＋ 멤버 추가</button></div>' +
-    '<p class="small muted" style="margin:0 0 10px">추가된 멤버는 보유 표·매칭·대여·일괄 등록에 바로 나옵니다. 비활성화해도 기록은 남습니다.</p>' +
+    '<p class="small muted" style="margin:0 0 10px">추가된 멤버는 보유 표·매칭·대여·게임 추가의 소유자 목록에 바로 나옵니다. 비활성화해도 기록은 남습니다.</p>' +
     '<div class="admin-list">' + rows + '</div>' +
   '</div>';
 }
@@ -1267,98 +1410,6 @@ async function toggleMember(member, nextActive) {
     render();
     toast(nextActive ? member.name + ' 님을 다시 사용합니다.' : member.name + ' 님을 비활성화했습니다.', 'success');
   } catch (err) { toast(err.message, 'error'); }
-}
-
-/* =====================================================================
-   텍스트로 보유 게임 일괄 등록
-   ===================================================================== */
-function openBulkModal() {
-  const owners = activeMembers().map(m =>
-    '<option value="' + m.id + '"' + (m.id === state.me.id ? ' selected' : '') + '>' + esc(m.name) + '</option>'
-  ).join('');
-  openModal(
-    '<div class="modal-head"><h2>텍스트로 일괄 등록</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
-    '<div class="modal-body">' +
-      '<div class="form-2">' +
-        '<div class="form-row"><label for="bulkOwner">소유자</label><select class="input" id="bulkOwner">' + owners + '</select></div>' +
-        '<div class="form-row"><label for="bulkMode">방식</label><select class="input" id="bulkMode"><option value="add">더하기 — 이미 있으면 수량을 더함</option><option value="set">지정 — 적은 수량으로 맞춤</option></select></div>' +
-      '</div>' +
-      '<div class="form-row"><label for="bulkText">내용 (한 줄에 하나)</label>' +
-        '<textarea class="input" id="bulkText" rows="8" placeholder="스플렌더 2&#10;카탄, 1&#10;개구리 뒤집기 4개&#10;셈셈코드1"></textarea></div>' +
-      '<p class="small muted" id="bulkHint">게임명 뒤에 개수를 적습니다. 개수를 안 적으면 1개, 없는 게임은 새로 등록됩니다.</p>' +
-      '<div id="bulkPreview"></div>' +
-    '</div>' +
-    '<div class="modal-foot"><button class="btn text" data-action="close-modal">닫기</button>' +
-      '<button class="btn" data-action="bulk-preview">미리보기</button>' +
-      '<button class="btn filled" data-action="bulk-apply">적용</button></div>',
-    { wide: true }
-  );
-}
-
-function bulkForm() {
-  const text = ($('#bulkText') && $('#bulkText').value) || '';
-  return {
-    ownerId: Number($('#bulkOwner') && $('#bulkOwner').value),
-    mode: ($('#bulkMode') && $('#bulkMode').value) || 'add',
-    text
-  };
-}
-
-function bulkPreviewHtml(data) {
-  const rows = (data.items || []).map(it =>
-    '<tr>' +
-      '<td>' + esc(it.name) + (it.isNew ? ' <span class="badge info">새 게임</span>' : '') + '</td>' +
-      '<td>' + it.before + '개</td>' +
-      '<td>' + (it.delta > 0 ? '+' + it.delta : (it.delta < 0 ? String(it.delta) : '그대로')) + '</td>' +
-      '<td><b>' + it.after + '개</b></td>' +
-    '</tr>'
-  ).join('');
-  const s = data.summary || {};
-  return '<div class="summary-line">' + esc(data.owner ? data.owner.name : '') + ' 님 · ' + (data.mode === 'set' ? '지정' : '더하기') +
-    ' — 새 게임 <b>' + (s.newGames || 0) + '종</b> · 수량 변경 <b>' + (s.changed || 0) + '종</b> · 총 <b>' + (s.items || 0) + '줄</b></div>' +
-    '<div style="max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:12px">' +
-    '<table class="history-table"><thead><tr><th>게임</th><th>지금</th><th>변화</th><th>적용 후</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
-}
-
-async function runBulkPreview() {
-  const form = bulkForm();
-  if (!form.text.trim()) { toast('등록할 내용을 적어 주세요.', 'error'); return; }
-  try {
-    const data = await api('holdings/bulk', { method: 'POST', body: Object.assign({}, form, { dryRun: true }) });
-    const box = $('#bulkPreview');
-    if (box) box.innerHTML = bulkPreviewHtml(data);
-    state.bulkPreview = data;
-  } catch (err) {
-    const data = err.data;
-    const box = $('#bulkPreview');
-    if (data && data.items && data.items.length) {
-      if (box) box.innerHTML = '<div class="summary-line" style="background:#fce8e6;color:#c5221f">' + esc(err.message) + '</div>' + bulkPreviewHtml({ items: data.items, summary: {}, owner: null, mode: 'add' });
-    } else if (box) {
-      box.innerHTML = '<div class="summary-line" style="background:#fce8e6;color:#c5221f">' + esc(err.message) + '</div>';
-    }
-    toast(err.message, 'error');
-  }
-}
-
-async function runBulkApply() {
-  const form = bulkForm();
-  if (!form.text.trim()) { toast('등록할 내용을 적어 주세요.', 'error'); return; }
-  try {
-    const data = await api('holdings/bulk', { method: 'POST', body: Object.assign({}, form, { dryRun: false }) });
-    closeModal();
-    const s = data.summary || {};
-    toast('저장했습니다 — 새 게임 ' + (s.newGames || 0) + '종 · 수량 변경 ' + (s.changed || 0) + '종', 'success');
-    const b = await api('bootstrap');
-    state.stats = b.stats; state.categories = b.categories; state.members = b.members; state.me = b.me;
-    loadGames();
-  } catch (err) {
-    const data = err.data;
-    if (data && data.items && data.items.length) {
-      const box = $('#bulkPreview');
-      if (box) box.innerHTML = '<div class="summary-line" style="background:#fce8e6;color:#c5221f">' + esc(err.message) + '</div>' + bulkPreviewHtml({ items: data.items, summary: {}, owner: null, mode: 'add' });
-    }
-    toast(err.message, 'error');
-  }
 }
 
 /* =====================================================================
@@ -1494,6 +1545,7 @@ document.addEventListener('click', async (ev) => {
     const range = boardRangeFor(state.board.range);
     state.board.from = range.from;
     state.board.to = range.to;
+    if (range.from) state.boardMonth = monthKeyOf(range.from);
     paintBoard();
     loadBoard();
     return;
@@ -1541,9 +1593,6 @@ document.addEventListener('click', async (ev) => {
   if (action === 'refresh-needs') { reloadNeedsViews(); return; }
   if (action === 'refresh-rentals') { loadRentals(); return; }
   if (action === 'add-game') { openAddGame(); return; }
-  if (action === 'bulk-open') { openBulkModal(); return; }
-  if (action === 'bulk-preview') { runBulkPreview(); return; }
-  if (action === 'bulk-apply') { runBulkApply(); return; }
   if (action === 'member-add') { openMemberModal(null); return; }
   if (action === 'member-edit') {
     const m = memberById(el.dataset.id);
@@ -1652,6 +1701,16 @@ document.addEventListener('click', async (ev) => {
     openReturnModal(Number(el.dataset.id));
     return;
   }
+  if (action === 'week-activate') {
+    const id = Number(el.dataset.id);
+    const label = el.dataset.label || '전달 완료';
+    try {
+      await api('allocations/' + id, { method: 'PATCH', body: { action: 'activate' } });
+      toast(label + ' — 대여 중으로 바꿨습니다.', 'success');
+      loadWeek(state.weekDate); loadNeeds(); loadRentals(); loadGames();
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
   if (action === 'week-return') {
     openReturnModal(Number(el.dataset.id), el.dataset.label || '반납 완료', {
       gameName: el.dataset.game || '',
@@ -1721,10 +1780,73 @@ document.addEventListener('click', async (ev) => {
     openExtend(id, found ? found.dueDate : null);
     return;
   }
-  if (action === 'week-move') {
-    const dir = Number(el.dataset.dir);
-    const base = dir === 0 ? todayISO() : addDays(state.weekDate || todayISO(), dir);
-    loadWeek(base);
+  if (action === 'week-month') {
+    state.weekMonth = shiftMonth(state.weekMonth || monthKeyOf(state.weekDate), Number(el.dataset.dir) || 0);
+    render();
+    return;
+  }
+  if (action === 'week-pick') {
+    const pick = el.dataset.date;
+    if (!pick) return;
+    state.weekMonth = monthKeyOf(pick);
+    loadWeek(pick);
+    return;
+  }
+  if (action === 'week-today') {
+    const monday = mondayOf(todayISO());
+    state.weekMonth = monthKeyOf(monday);
+    loadWeek(monday);
+    return;
+  }
+  if (action === 'need-month') {
+    state.needMonth = shiftMonth(state.needMonth, Number(el.dataset.dir) || 0);
+    refreshNeedWeekPicks();
+    return;
+  }
+  if (action === 'need-pick') {
+    const pick = el.dataset.date;
+    if (!pick) return;
+    state.needDate = pick;
+    state.needMonth = monthKeyOf(pick);
+    const input = $('#needDate');
+    if (input) input.value = pick;
+    refreshNeedWeekPicks();
+    toast(fmtDate(pick) + ' 주로 사용 날짜를 골랐습니다. 게임과 수량을 확인하고 신청해 주세요.');
+    return;
+  }
+  if (action === 'need-today') {
+    const monday = mondayOf(todayISO());
+    state.needDate = monday;
+    state.needMonth = monthKeyOf(monday);
+    const input = $('#needDate');
+    if (input) input.value = monday;
+    refreshNeedWeekPicks();
+    return;
+  }
+  if (action === 'board-month') {
+    state.boardMonth = shiftMonth(state.boardMonth, Number(el.dataset.dir) || 0);
+    paintBoard();
+    return;
+  }
+  if (action === 'board-week') {
+    const pick = el.dataset.date;
+    if (!pick) return;
+    state.board.from = pick;
+    state.board.to = addDays(pick, 6);
+    state.board.range = 'custom';
+    state.boardMonth = monthKeyOf(pick);
+    paintBoard();
+    loadBoard();
+    return;
+  }
+  if (action === 'board-this') {
+    const monday = mondayOf(todayISO());
+    state.board.from = monday;
+    state.board.to = addDays(monday, 6);
+    state.board.range = 'this';
+    state.boardMonth = monthKeyOf(monday);
+    paintBoard();
+    loadBoard();
     return;
   }
   if (action === 'rental-scope') {
@@ -1771,6 +1893,7 @@ document.addEventListener('submit', async (ev) => {
   if (form.id === 'addGameForm') {
     ev.preventDefault();
     try {
+      const ownerSelect = $('#agOwner');
       const data = await api('games', {
         method: 'POST',
         body: {
@@ -1778,11 +1901,12 @@ document.addEventListener('submit', async (ev) => {
           kind: $('#agKind').value,
           category: $('#agCategory').value,
           subcategory: $('#agSub').value.trim(),
-          qty: Number($('#agQty').value)
+          qty: Number($('#agQty').value),
+          ownerId: ownerSelect ? Number(ownerSelect.value) : state.me.id
         }
       });
       closeModal();
-      toast('게임을 추가했습니다.', 'success');
+      toast('추가: ' + data.game.name + ' · ' + data.owner.name + ' 님 보유 ' + data.game.qty + '개', 'success');
       const b = await api('bootstrap');
       state.stats = b.stats; state.categories = b.categories; state.members = b.members; state.me = b.me;
       loadGames();

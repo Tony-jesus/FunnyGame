@@ -33,6 +33,8 @@ with sync_playwright() as p:
     print('2) 본인 선택 화면 저장')
 
     page.click('#memberPicker .member-card:has-text("강신미")')
+    page.wait_for_timeout(800)
+    page.click('#tabbar .tab[data-tab="holds"]')
     page.wait_for_selector('table.grid tbody tr', timeout=10000)
     page.wait_for_timeout(600)
     page.screenshot(path=str(OUT / 'boardgame_preview_3_holds.png'))
@@ -67,11 +69,11 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT / 'boardgame_preview_6_needs.png'))
     print('6) 신청 현황 저장')
 
-    # 이번 주 모임
+    # 이번 주 대여 및 반납
     page.click('#tabbar .tab[data-tab="week"]')
     page.wait_for_timeout(1200)
     page.screenshot(path=str(OUT / 'boardgame_preview_7_week.png'))
-    print('7) 이번 주 모임 저장')
+    print('7) 이번 주 대여 및 반납 저장')
 
     # 이력
     page.click('#tabbar .tab[data-tab="history"]')

@@ -42,8 +42,11 @@ export async function onRequestPut(context) {
     await db.prepare('DELETE FROM holdings WHERE game_id = ? AND member_id = ?')
       .bind(gameId, auth.session.memberId).run();
   } else {
-    await db.prepare('INSERT OR REPLACE INTO holdings (game_id, member_id, qty, updated_at) VALUES (?, ?, ?, ?)')
-      .bind(gameId, auth.session.memberId, qty, now).run();
+    await db.prepare(
+      'INSERT INTO holdings (game_id, member_id, qty, updated_at, added_at, added_by) VALUES (?, ?, ?, ?, ?, ?)\n' +
+      'ON CONFLICT(game_id, member_id) DO UPDATE SET qty = excluded.qty, updated_at = excluded.updated_at,\n' +
+      '  added_at = COALESCE(holdings.added_at, excluded.added_at), added_by = COALESCE(holdings.added_by, excluded.added_by)'
+    ).bind(gameId, auth.session.memberId, qty, now, now, auth.session.memberId).run();
   }
 
   return json({

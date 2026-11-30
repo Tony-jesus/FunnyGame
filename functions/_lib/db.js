@@ -33,13 +33,16 @@ export const SCHEMA_SQL = [
      subcategory TEXT,
      kind TEXT NOT NULL DEFAULT 'game',
      created_by INTEGER,
-     created_at TEXT
+     created_at TEXT,
+     origin TEXT NOT NULL DEFAULT 'user'
    )`,
   `CREATE TABLE IF NOT EXISTS holdings (
      game_id INTEGER NOT NULL,
      member_id INTEGER NOT NULL,
      qty INTEGER NOT NULL DEFAULT 0,
      updated_at TEXT,
+     added_at TEXT,
+     added_by INTEGER,
      PRIMARY KEY (game_id, member_id)
    )`,
   `CREATE TABLE IF NOT EXISTS usage_log (
@@ -103,6 +106,13 @@ function chunk(rows, size) {
   return out;
 }
 
+async function tableColumns(db, table) {
+  const info = await db.prepare('PRAGMA table_info(' + table + ')').all();
+  const rows = info.results || [];
+  if (!rows.length) return null;          // 아직 없는 테이블 → 새로 만든 것으로 봅니다.
+  return new Set(rows.map(r => r.name));
+}
+
 async function tableIsEmpty(db, table) {
   const row = await db.prepare('SELECT COUNT(*) AS n FROM ' + table).first();
   return !row || Number(row.n) === 0;
@@ -121,12 +131,37 @@ export async function ensureSchema(db) {
     for (const sql of SCHEMA_SQL) await db.prepare(sql).run();
   }
 
-  // 예전에 만든 members 테이블(활성 컬럼 없음)도 그대로 쓸 수 있게 컬럼을 더합니다.
+  // 예전에 만든 테이블(새 컬럼 없음)도 그대로 쓸 수 있게 컬럼을 더합니다.
+  // → 운영 D1 은 그대로 두고 배포만 해도 첫 요청에서 자동으로 마이그레이션됩니다.
   try {
-    const info = await db.prepare('PRAGMA table_info(members)').all();
-    const cols = new Set((info.results || []).map(r => r.name));
-    if (!cols.has('active')) await db.prepare('ALTER TABLE members ADD COLUMN active INTEGER NOT NULL DEFAULT 1').run();
-    if (!cols.has('created_at')) await db.prepare('ALTER TABLE members ADD COLUMN created_at TEXT').run();
+    const memberCols = await tableColumns(db, 'members');
+    if (memberCols) {
+      if (!memberCols.has('active')) await db.prepare('ALTER TABLE members ADD COLUMN active INTEGER NOT NULL DEFAULT 1').run();
+      if (!memberCols.has('created_at')) await db.prepare('ALTER TABLE members ADD COLUMN created_at TEXT').run();
+    }
+
+    const gameCols = await tableColumns(db, 'games');
+    if (gameCols) {
+      const gameBackfill = "UPDATE games SET origin = CASE WHEN created_by IS NULL THEN 'seed' ELSE 'user' END WHERE origin IS NULL OR origin = ''";
+      if (!gameCols.has('origin')) {
+        await db.prepare('ALTER TABLE games ADD COLUMN origin TEXT').run();
+        await db.prepare(gameBackfill).run();
+      } else {
+        const unknown = await db.prepare("SELECT COUNT(*) AS n FROM games WHERE origin IS NULL OR origin = ''").first();
+        if (unknown && Number(unknown.n) > 0) await db.prepare(gameBackfill).run();
+      }
+    }
+
+    const holdCols = await tableColumns(db, 'holdings');
+    if (holdCols) {
+      if (!holdCols.has('added_at')) await db.prepare('ALTER TABLE holdings ADD COLUMN added_at TEXT').run();
+      if (!holdCols.has('added_by')) await db.prepare('ALTER TABLE holdings ADD COLUMN added_by INTEGER').run();
+      // 이미 있던 보유 줄은 게임이 등록된 시각을 '처음 추가된 시각'으로 채워 둡니다.
+      const empty = await db.prepare('SELECT COUNT(*) AS n FROM holdings WHERE added_at IS NULL').first();
+      if (empty && Number(empty.n) > 0) {
+        await db.prepare('UPDATE holdings SET added_at = (SELECT created_at FROM games WHERE games.id = holdings.game_id) WHERE added_at IS NULL').run();
+      }
+    }
   } catch (e) {
     // PRAGMA 를 지원하지 않는 환경이면 새로 만든 테이블이라 그대로 진행합니다.
   }
@@ -157,13 +192,13 @@ export async function seedDatabase(db) {
 
   // 2) 게임 · 기타 물품
   for (const part of chunk(SEED.games, 12)) {
-    const values = part.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const values = part.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
     const params = [];
     for (const g of part) {
-      params.push(g.id, g.name, g.category || null, g.subcategory || null, g.kind || 'game', null, now);
+      params.push(g.id, g.name, g.category || null, g.subcategory || null, g.kind || 'game', null, now, 'seed');
     }
     statements.push(db.prepare(
-      'INSERT OR IGNORE INTO games (id, name, category, subcategory, kind, created_by, created_at) VALUES ' + values
+      'INSERT OR IGNORE INTO games (id, name, category, subcategory, kind, created_by, created_at, origin) VALUES ' + values
     ).bind(...params));
   }
 

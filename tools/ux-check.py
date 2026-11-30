@@ -121,7 +121,7 @@ try:
         page.click('#memberPicker .member-card:has-text("윤정연")')
         page.wait_for_selector('#needGameInput', timeout=60000)
         tabs = page.locator('#tabbar .tab .lbl-long').all_inner_texts()
-        assert tabs == ['필요 신청 · 매칭', '이번 주 모임', '대여 관리', '이력', '전체 보유 현황', '설정'], tabs
+        assert tabs == ['필요 신청 · 매칭', '이번 주 대여·반납', '대여 관리', '이력', '전체 보유 현황', '설정'], tabs
         assert '필요 신청 · 매칭' in page.inner_text('#tabbar .tab.active')
         assert CREDIT in page.inner_text('.app-credit'), '본 화면 고정 푸터'
         log('입장 → 첫 화면 필요 신청 · 매칭, 탭 순서·푸터 확인')
@@ -221,7 +221,7 @@ try:
         page.screenshot(path=str(OUT / 'boardgame_reneed.png'), full_page=True)
         log('취소한 신청 → 다시 신청 (같은 내용으로 새 신청)')
 
-        # --- 이번 주 모임: 이번 주 / 지난주 + 반납·회수 ---
+        # --- 이번 주 대여 및 반납: 사용할 예정 / 사용 완료 + 전달·수령·반납·회수 ---
         # 강신미가 지난주 날짜로 서펜티나 5개 신청(내 4 + 이민아 1) → 반납 예정 오늘
         open_needs(page)
         submit_need(page, '서펜티나', 5, last_week)
@@ -247,11 +247,12 @@ try:
         page.wait_for_selector('.week-card', timeout=15000)
         page.wait_for_timeout(1200)
         week_text = page.inner_text('.week-grid')
-        assert '이번 주' in week_text and '지난주' in week_text, week_text[:400]
+        assert '사용할 예정' in week_text and '사용 완료' in week_text, week_text[:400]
         assert '반납 완료' in week_text, week_text[:600]
+        assert '전달 완료' in week_text or '수령 완료' in week_text, week_text[:600]
         assert '돌려받았음' in week_text, week_text
         page.screenshot(path=str(OUT / 'boardgame_week_stamps.png'), full_page=True)
-        log('이번 주 모임 — 이번 주/지난주 배지 + 반납 완료·돌려받았음')
+        log('이번 주 대여 및 반납 — 사용할 예정/사용 완료 배지 + 전달·수령·반납·돌려받음')
         give_btn = page.locator('[data-action="week-return"][data-label="반납 완료"]')
         assert give_btn.count() == 1
         give_btn.first.click()

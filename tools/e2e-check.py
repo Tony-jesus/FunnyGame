@@ -73,14 +73,14 @@ with sync_playwright() as p:
     assert '반납 완료' in page.inner_text(row_sel), page.inner_text(row_sel)
     step('반납 완료 → 가용 수량 복구')
 
-    # 이번 주 모임
+    # 이번 주 대여 및 반납
     page.click('#tabbar .tab[data-tab="week"]')
     page.wait_for_timeout(1200)
     week_text = page.inner_text('#main')
-    assert '이번 주 모임' in week_text
-    if '받을 게임이 없습니다' not in week_text:
+    assert '이번 주 대여 및 반납' in week_text
+    if '대여받을 게임이 없습니다' not in week_text:
         assert '님 소유' in week_text and '→' in week_text, week_text[:300]
-    step('이번 주 모임 화면 표시')
+    step('이번 주 대여 및 반납 화면 표시')
 
     # 이력 — 월별 상세
     page.click('#tabbar .tab[data-tab="history"]')

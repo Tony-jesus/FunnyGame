@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS games (
   subcategory TEXT,
   kind TEXT NOT NULL DEFAULT 'game',   -- 'game' | 'etc'
   created_by INTEGER,
-  created_at TEXT
+  created_at TEXT,
+  origin TEXT NOT NULL DEFAULT 'user'   -- 'user' = 사이트에서 추가 · 'seed' = 처음 시트 603종
 );
 
 CREATE TABLE IF NOT EXISTS holdings (
@@ -40,6 +41,8 @@ CREATE TABLE IF NOT EXISTS holdings (
   member_id INTEGER NOT NULL,
   qty INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT,
+  added_at TEXT,                       -- 이 소유자가 이 게임을 처음 등록한 시각(UTC ISO)
+  added_by INTEGER,                    -- 등록한 사람
   PRIMARY KEY (game_id, member_id)
 );
 

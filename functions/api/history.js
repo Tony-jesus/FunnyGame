@@ -4,10 +4,11 @@
  *   · months   : 그 해 12개월 × 5명 사용 횟수
  *   · weeks    : (월을 고르면) 그 달의 주별 횟수
  *   · entries  : (월을 고르면) 날짜·사람·게임 목록 (시트 기록 + 대여 기록)
+ *                site 기록은 createdKst(기입 MM/DD HH:MM)를 함께 줍니다.
  */
 import { openDb } from '../_lib/db.js';
 import { requireSession } from '../_lib/session.js';
-import { json, fail, clampInt, weekRange } from '../_lib/http.js';
+import { json, fail, clampInt, weekRange, kstStamp } from '../_lib/http.js';
 
 export async function onRequestGet(context) {
   const env = (context && context.env) || {};
@@ -25,14 +26,14 @@ export async function onRequestGet(context) {
   const from = year + '-01-01';
   const to = (year + 1) + '-01-01';
   const rows = await db.prepare(
-    `SELECT origin, d, member_id, game_name, source, owner_name, requester_name FROM (
+    `SELECT origin, d, member_id, game_name, source, owner_name, requester_name, created_at FROM (
         SELECT 'sheet' AS origin, used_on AS d, member_id, game_name, source,
-               NULL AS owner_name, NULL AS requester_name
+               NULL AS owner_name, NULL AS requester_name, NULL AS created_at
           FROM usage_log WHERE used_on >= ? AND used_on < ?
         UNION ALL
         SELECT 'site' AS origin, n.use_date AS d, n.member_id, g.name AS game_name,
                CASE WHEN a.provider_member_id = n.member_id THEN 'self' ELSE 'rental' END AS source,
-               pm.name AS owner_name, rm.name AS requester_name
+               pm.name AS owner_name, rm.name AS requester_name, a.created_at AS created_at
           FROM allocations a
           JOIN needs n ON n.id = a.need_id
           JOIN games g ON g.id = n.game_id
@@ -94,7 +95,8 @@ export async function onRequestGet(context) {
           source: r.source,
           origin: r.origin,
           ownerName: r.owner_name || null,
-          requesterName: r.requester_name || null
+          requesterName: r.requester_name || null,
+          createdKst: r.origin === 'site' ? kstStamp(r.created_at) : ''
         });
       }
     }
@@ -109,7 +111,8 @@ export async function onRequestGet(context) {
       source: r.source,
       origin: r.origin,
       ownerName: r.owner_name || null,
-      requesterName: r.requester_name || null
+      requesterName: r.requester_name || null,
+      createdKst: r.origin === 'site' ? kstStamp(r.created_at) : ''
     }));
 
     const counts = new Map();

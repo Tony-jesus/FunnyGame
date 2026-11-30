@@ -3,7 +3,7 @@
  */
 import { openDb } from '../_lib/db.js';
 import { requireMember } from '../_lib/session.js';
-import { json, fail, todayKst } from '../_lib/http.js';
+import { json, fail, todayKst, kstStamp } from '../_lib/http.js';
 
 export async function onRequestGet(context) {
   const env = (context && context.env) || {};
@@ -17,7 +17,7 @@ export async function onRequestGet(context) {
   const me = auth.session.memberId;
 
   const rows = await db.prepare(
-    `SELECT a.id, a.qty, a.state, a.due_date, a.extended_count, a.memo, a.returned_at,
+    `SELECT a.id, a.qty, a.state, a.due_date, a.extended_count, a.memo, a.returned_at, a.updated_at,
             a.provider_member_id, a.created_at,
             n.id AS need_id, n.member_id AS requester_id, n.use_date, n.qty AS need_qty,
             g.id AS game_id, g.name AS game_name, g.category,
@@ -52,6 +52,9 @@ export async function onRequestGet(context) {
       extendedCount: Number(r.extended_count) || 0,
       memo: r.memo || '',
       returnedAt: r.returned_at,
+      updatedAt: r.updated_at || null,
+      changedKst: kstStamp(r.updated_at || r.created_at),
+      stateLabel: ({ reserved: '대여 요청', active: '대여 중', returned: '반납 완료' })[r.state] || r.state,
       ownerId: r.provider_member_id,
       ownerName: r.provider_name,
       providerId: r.provider_member_id,

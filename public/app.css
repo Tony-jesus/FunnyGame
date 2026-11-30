@@ -172,25 +172,26 @@ a { color: var(--blue); text-decoration: none; }
 .chip .count { color: var(--muted); font-size: 11.5px; }
 .chip.active .count { color: #4a86d8; }
 
-/* ---------- 📦 현재 대여 중 N건 (주제 분류 칩 바로 위) ---------- */
-.loan-bar { display: flex; margin: 0 0 14px; }
+/* ---------- 대여 현황 3배너 (주제 분류 칩 바로 위) — 상태별 색 ---------- */
+.loan-bar { margin: 0 0 14px; }
+.loan-tabs { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .loan-tab {
-  display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 11px 18px; border-radius: 14px; cursor: pointer;
-  border: 1px solid #a8dab5; background: #e6f4ea; color: #137333;
-  font: inherit; font-size: 15px; font-weight: 500; line-height: 1.2;
-  box-shadow: 0 1px 2px rgba(60, 64, 67, .12);
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 16px; border-radius: 14px; cursor: pointer;
+  font: inherit; font-size: 14.5px; font-weight: 600; line-height: 1.2;
+  border: 1px solid transparent; box-shadow: 0 1px 2px rgba(60, 64, 67, .12);
 }
-.loan-tab:hover { background: #d7efe0; box-shadow: 0 2px 6px rgba(60, 64, 67, .16); }
-.loan-tab.open { background: #137333; border-color: #0f5c28; color: #fff; }
-.loan-tab.open .loan-tab-hint { color: #d7efe0; }
-.loan-tab.open .loan-tab-sub { background: #fff; color: #137333; }
-.loan-tab-num { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.loan-tab-sub {
-  font-size: 11.5px; font-weight: 500; padding: 2px 8px; border-radius: 10px;
-  background: #fff; color: #b06000; border: 1px solid #f6df9c;
+.loan-tab:hover { box-shadow: 0 2px 6px rgba(60, 64, 67, .18); }
+.loan-tab-num { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.loan-tab.st-reserved { background: #fef7e0; border-color: #f6df9c; color: #8a4b00; }
+.loan-tab.st-active { background: #e8f0fe; border-color: #c6dafc; color: #1a73e8; }
+.loan-tab.st-returned { background: #e6f4ea; border-color: #bfe3c8; color: #137333; }
+.loan-tab.open { box-shadow: inset 0 0 0 2px currentColor, 0 2px 8px rgba(60, 64, 67, .18); }
+.loan-tab-mini {
+  border: 1px dashed var(--line); background: #fff; color: #137333;
+  border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 12.5px; cursor: pointer;
 }
-.loan-tab-hint { font-size: 11.5px; font-weight: 400; color: #5f6368; }
+.loan-tab-mini.open { background: #e6f4ea; border-color: #bfe3c8; border-style: solid; }
 
 .loan-panel {
   border: 1px solid #a8dab5; background: #f7fcf9; border-radius: 16px;
@@ -207,7 +208,9 @@ a { color: var(--blue); text-decoration: none; }
   background: #fff; border: 1px solid #d5ead9; border-left: 3px solid #9aa0a6; border-radius: 12px;
   padding: 9px 12px;
 }
-.loan-row.active { border-left-color: #137333; }
+.loan-row.active { border-left-color: #1a73e8; }
+.loan-row.reserved { border-left-color: #e0a800; }
+.loan-row.returned { border-left-color: #137333; }
 .loan-row.borrowed { border-left-color: #1a73e8; }
 .loan-row.lent { border-left-color: #8430ce; }
 .loan-game { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -224,7 +227,8 @@ a { color: var(--blue); text-decoration: none; }
 .loan-due.overdue { color: #c5221f; font-weight: 600; }
 .loan-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
 .loan-empty { font-size: 12.5px; color: #5f6368; padding: 6px 2px; }
-.loan-sub-head { margin: 14px 0 8px; font-size: 12px; font-weight: 500; color: #b06000; }
+.loan-sub-head { margin: 14px 0 8px; font-size: 12px; font-weight: 600; color: #3c4043; display: flex; align-items: center; gap: 6px; }
+.loan-sub-head .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .loan-filter-hint {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   background: #e6f4ea; border: 1px solid #a8dab5; color: #137333;
@@ -234,7 +238,8 @@ a { color: var(--blue); text-decoration: none; }
 @media (max-width: 820px) {
   .loan-row { grid-template-columns: 1fr; gap: 6px; }
   .loan-badges { justify-content: flex-start; }
-  .loan-tab { width: 100%; justify-content: flex-start; }
+  .loan-tabs { flex-direction: column; align-items: stretch; }
+  .loan-tab { justify-content: space-between; }
 }
 
 /* ---------- 카드 ---------- */
@@ -298,9 +303,10 @@ table.grid .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-b
 .badge { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
 .badge.open { background: #fef7e0; color: #b06000; }
 .badge.matched { background: #e6f4ea; color: #137333; }
+/* 대여 상태 3단계 색 — 대여 요청(노랑) · 대여 중(파랑) · 반납 완료(초록) */
 .badge.reserved { background: #fef7e0; color: #b06000; }
-.badge.active { background: #e6f4ea; color: #137333; }
-.badge.returned { background: #f1f3f4; color: #5f6368; }
+.badge.active { background: #e8f0fe; color: #1a73e8; }
+.badge.returned { background: #e6f4ea; color: #137333; }
 .badge.cancelled { background: #f1f3f4; color: #9aa0a6; }
 .badge.overdue { background: #fce8e6; color: #c5221f; }
 .badge.sheet { background: #f1f3f4; color: #5f6368; }
@@ -385,6 +391,21 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
   -webkit-text-fill-color: #174ea6; cursor: default; }
 .summary-line { background: var(--bg); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; font-size: 13px; }
 .summary-line b { color: var(--blue); }
+
+/* ---------- 대여 상태 3단계 — 선택기 · 필터 칩 · 변경 시각 ---------- */
+.state-select { appearance: none; -webkit-appearance: none; border: 1px solid var(--line); border-radius: 999px;
+  padding: 4px 22px 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; background-repeat: no-repeat;
+  background-position: right 6px center; background-size: 9px;
+  background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235f6368' stroke-width='1.6'/%3E%3C/svg%3E"); }
+.state-select.st-reserved { background-color: #fef7e0; color: #b06000; border-color: #f7dfa6; }
+.state-select.st-active { background-color: #e8f0fe; color: #1a73e8; border-color: #c6dafc; }
+.state-select.st-returned { background-color: #e6f4ea; color: #137333; border-color: #bfe3c8; }
+.state-cell .state-time { display: block; margin-top: 4px; font-size: 10.5px; color: var(--muted); }
+.loan-chips { margin: 10px 0 4px; }
+.loan-chips .chip.st-reserved.active { border-color: #e0a800; color: #8a4b00; background: #fef7e0; }
+.loan-chips .chip.st-active.active { border-color: var(--blue); color: var(--blue); background: #e8f0fe; }
+.loan-chips .chip.st-returned.active { border-color: #137333; color: #137333; background: #e6f4ea; }
+.loan-row.returned { opacity: .92; }
 
 /* ---------- 주간 대시보드 ---------- */
 .week-picker { margin-bottom: 14px; }

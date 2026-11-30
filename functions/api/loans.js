@@ -1,14 +1,17 @@
 /**
  * GET /api/loans — 현재 대여 중 현황 (전체 멤버, 누구에게서 → 누구에게)
  * ------------------------------------------------------------------
- * · 대여 중(active) + 대여 요청(reserved) 배정을 한 목록으로 돌려줍니다.
+ * · 대여 요청(reserved) · 대여 중(active) · 반납 완료(returned) 세 상태를
+ *   한 목록으로 돌려줍니다. (반납 끝난 건은 최근 90일만)
  * · 본인 보유분을 자기가 쓰는 건(self)은 '이동'이 아니므로 뺍니다.
  * · 쿼리
- *     ?state=active   대여 중만
- *     ?state=reserved 대여 요청만
- *     (없으면 둘 다 — active 먼저)
+ *     ?state=reserved|active|returned   그 상태만
+ *     (없으면 전부 — 대여 중 → 대여 요청 → 반납 완료 순)
  * · 응답
- *     { ok, count, reservedCount, totals: { loans, reserved, qty, games, holders }, loans: [...] }
+ *     { ok, count, reservedCount, returnedCount,
+ *       counts: { active, reserved, returned },
+ *       totals: { loans, reserved, returned, qty, games, holders },
+ *       loans: [...] }
  *     loans[i] = { id, gameId, gameName, category, qty, state, stateLabel, extended, extendedCount,
  *                  ownerId, ownerName, holderId, holderName, relation,
  *                  useDate, dueDate, whenKst, changedKst, appliedAtKst, overdue, ownerNote }
@@ -28,6 +31,8 @@ export async function onRequestGet(context) {
   const me = auth.session.memberId;
   const url = new URL(context.request.url);
   const only = cleanText(url.searchParams.get('state'), 12);
+  /* 반납 완료는 최근 90일 것만 — 끝난 건이 무한정 쌓이지 않게 */
+  const cutoff = new Date(Date.now() - 90 * 86400000).toISOString();
 
   const rows = await db.prepare(
     `SELECT a.id, a.qty, a.state, a.due_date, a.extended_count, a.created_at, a.updated_at, a.activated_at,
@@ -43,17 +48,22 @@ export async function onRequestGet(context) {
        JOIN members hm ON hm.id = n.member_id
        LEFT JOIN game_notes gn
               ON gn.game_id = n.game_id AND gn.member_id = a.provider_member_id AND gn.status = 'open'
-      WHERE a.state IN ('reserved', 'active')
+      WHERE (a.state IN ('reserved', 'active')
+             OR (a.state = 'returned' AND COALESCE(a.updated_at, a.created_at) >= ?))
         AND n.status <> 'cancelled'
         AND n.member_id <> a.provider_member_id
-      ORDER BY CASE WHEN a.state = 'active' THEN 0 ELSE 1 END,
-               COALESCE(a.due_date, n.use_date) ASC,
-               a.id ASC`
-  ).all();
+      ORDER BY CASE a.state WHEN 'active' THEN 0 WHEN 'reserved' THEN 1 WHEN 'returned' THEN 2 ELSE 3 END,
+               CASE WHEN a.state IN ('reserved', 'active') THEN COALESCE(a.due_date, n.use_date) END ASC,
+               COALESCE(a.updated_at, a.created_at) DESC,
+               a.id DESC
+      LIMIT 300`
+  ).bind(cutoff).all();
 
   const today = todayKst();
+  const STATE_LABELS = { reserved: '대여 요청', active: '대여 중', returned: '반납 완료' };
   const all = (rows.results || []).map(r => {
-    const active = r.state === 'active';
+    const state = STATE_LABELS[r.state] ? r.state : 'reserved';
+    const active = state === 'active';
     const holderId = Number(r.holder_id);
     const ownerId = Number(r.owner_id);
     const extendedCount = Number(r.extended_count) || 0;
@@ -70,9 +80,9 @@ export async function onRequestGet(context) {
       gameName: r.game_name,
       category: r.category || null,
       qty: Number(r.qty) || 0,
-      state: active ? 'active' : 'reserved',
-      stateLabel: active ? '대여 중' : '대여 요청',
-      extended: active && extendedCount > 0,
+      state,
+      stateLabel: STATE_LABELS[state],
+      extended: (state === 'active' || state === 'returned') && extendedCount > 0,
       extendedCount,
       ownerId,
       ownerName: r.owner_name,
@@ -88,14 +98,17 @@ export async function onRequestGet(context) {
       changed: changed || null,
       changedKst: kstStamp(changed),
       appliedAtKst: kstStamp(r.need_created_at || r.created_at),
-      overdue: !!(r.due_date && r.due_date < today),
+      overdue: !!(state !== 'returned' && r.due_date && r.due_date < today),
       ownerNote: r.owner_note || ''
     };
   });
 
   const activeLoans = all.filter(l => l.state === 'active');
   const reservedLoans = all.filter(l => l.state === 'reserved');
-  const shown = only === 'active' ? activeLoans : only === 'reserved' ? reservedLoans : all;
+  const returnedLoans = all.filter(l => l.state === 'returned');
+  const shown = ['active', 'reserved', 'returned'].includes(only)
+    ? all.filter(l => l.state === only)
+    : all;
 
   const gameIds = new Set(activeLoans.map(l => l.gameId));
   const holderIds = new Set(activeLoans.map(l => l.holderId));
@@ -105,9 +118,16 @@ export async function onRequestGet(context) {
     date: today,
     count: activeLoans.length,
     reservedCount: reservedLoans.length,
+    returnedCount: returnedLoans.length,
+    counts: {
+      active: activeLoans.length,
+      reserved: reservedLoans.length,
+      returned: returnedLoans.length
+    },
     totals: {
       loans: activeLoans.length,
       reserved: reservedLoans.length,
+      returned: returnedLoans.length,
       qty: activeLoans.reduce((sum, l) => sum + l.qty, 0),
       games: gameIds.size,
       holders: holderIds.size

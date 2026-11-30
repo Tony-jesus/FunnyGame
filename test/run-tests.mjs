@@ -1379,19 +1379,25 @@ test('보유 표 선점/내 사용 구분 — 보는 사람 기준', () => {
   assert(appJs.includes("선점: ' + claimText(others)"), '선점 라벨');
   assert(appJs.includes('c.memberId !== meId && c.isSelf'), '남의 본인 사용만 선점으로');
 });
-test('사용 이력 — 시트/사이트 색 구분과 범례', () => {
+test('사용 이력 — 기존 시트(회색) vs 11/30~ 사이트 신규(파랑) 구분과 범례', () => {
   assert(appJs.includes("hchip ' + (it.origin === 'site' ? 'site' : 'sheet')"), '주별 칩 색 구분');
-  assert(appJs.includes('시트 기존 기록'), '범례 — 시트');
-  assert(appJs.includes('FunnyGame 사이트 기록'), '범례 — 사이트');
+  assert(appJs.includes('기존 시트 기록'), '범례 — 기존 시트');
+  assert(appJs.includes('11/30~ 사이트 신규 기록'), '범례 — 11/30~ 사이트 신규');
   assert(appJs.includes('hchip-legend'), '범례 위치');
   assert(appCss.includes('.hchip.site { background: #e8f0fe; border-color: #c6dafc; color: #1a73e8; }'), '사이트 칩 파란색');
-  assert(appCss.includes('.hchip.sheet'), '시트 칩 중립색');
+  assert(appCss.includes('.hchip.sheet'), '시트 칩 중립(회색)색');
 });
-test('내 대여 관리 — 대여 요청 행에도 반납했어요', () => {
-  assert(appJs.includes("data-action=\"alloc-return\" data-id=\"' + a.id + '\" data-label=\"반납했어요\">반납했어요"), '반납했어요 버튼');
-  assert(appJs.includes("if (a.relation === 'borrowed') {"), '내가 빌린 건에만');
-  assert(appJs.includes("openReturnModal(Number(el.dataset.id), el.dataset.label || '반납 완료')"), '버튼 이름을 모달 제목으로');
-  assert(appJs.includes("form.id === 'returnForm'"), '특이사항 메모 반납 모달');
+test('내 대여 관리 — 상태는 인라인 선택기(대여 요청·대여 중·반납 완료)', () => {
+  assert(appJs.includes('function allocStateSelectHtml(a)'), '상태 선택기');
+  assert(appJs.includes('data-alloc-state="\' + a.id +'), '선택기 연결');
+  assert(appJs.includes('allocStateSelectHtml(a)'), '표에서 선택기 사용');
+  assert(!appJs.includes('data-label=\"반납했어요\">반납했어요'), '중복 반납 버튼 없음');
+  const rentalRows = appJs.slice(appJs.indexOf('function rentalsRows'), appJs.indexOf('async function loadRentals'));
+  assert(!rentalRows.includes('alloc-activate'), '받았어요 버튼 제거');
+  assert(!rentalRows.includes('alloc-return'), '반납했어요 버튼 제거');
+  assert(rentalRows.includes('alloc-extend'), '연장은 유지');
+  assert(rentalRows.includes('alloc-cancel'), '취소는 유지');
+  assert(rentalRows.includes('state-time'), '변경 시각 표시');
 });
 test('내 신청 카드 — 삭제는 확인창 없이 즉시', () => {
   assert(appJs.includes('data-action="delete-need"'), '삭제 버튼');
@@ -1528,13 +1534,15 @@ test('주차 버튼 — 이전/다음 주 대신 월 선택 + 월요일 주차',
 /* 주차 계산 도우미는 app.js 안에 그대로 두고, 그 부분만 떼어 진짜로 실행해 봅니다. */
 const weekChunk = appJs.slice(appJs.indexOf('function monthKeyOf'), appJs.indexOf('function esc('));
 const weekHelpers = new Function(weekChunk + '; return { mondaysOfMonth, shiftMonth, monthLabel, weekChipLabel };')();
-test('카드 줄 버튼 — 전달 완료 · 수령 완료', () => {
-  assert(appJs.includes("data-label=\"전달 완료\""), '전달 완료 버튼');
-  assert(appJs.includes("data-label=\"수령 완료\""), '수령 완료 버튼');
-  assert(appJs.includes("badge('active', '전달됨')"), '전달됨 배지');
-  assert(appJs.includes("badge('active', '수령됨')"), '수령됨 배지');
-  assert(appJs.includes("action === 'week-activate'"), '주간 카드 상태 변경');
-  assert(appJs.includes("'allocations/' + id, { method: 'PATCH', body: { action: 'activate' }"), '대여 중으로 저장');
+test('이번 주 카드 — 상태 변경 버튼 없이 4색 상태 배지만', () => {
+  assert(!appJs.includes('data-label="전달 완료"'), '전달 완료 버튼 없음');
+  assert(!appJs.includes('data-label="수령 완료"'), '수령 완료 버튼 없음');
+  assert(!appJs.includes('data-action="week-return"'), '반납·돌려받음 버튼 없음');
+  assert(!appJs.includes('data-action="week-activate"'), '주간 카드 상태 변경 버튼 없음');
+  const card = appJs.slice(appJs.indexOf('function weekCard('), appJs.indexOf('function mondayOf('));
+  assert(card.includes('badge(i.state)'), '상태 배지');
+  assert(card.includes('i.changedKst'), '변경 시각');
+  assert(!card.includes('data-action="week-'), '주간 카드에 상태 버튼 없음');
 });
 
 test('월별 월요일 주차 — 2026년 12월은 12/7 · 14 · 21 · 28', () => {
@@ -1754,7 +1762,8 @@ test('현재 대여 중 API — 건수 · 수량 · 게임 종류 집계', () =>
   assertEqual(loansData.totals.loans, activeRows.length);
   assertEqual(loansData.totals.qty, activeRows.reduce((s, r) => s + Number(r.qty), 0), '대여 중 수량 합');
   assertEqual(loansData.totals.games, new Set(activeRows.map(r => r.game_name)).size, '게임 종류');
-  assertEqual(loansData.loans.length, activeRows.length + reservedRows.length, '목록 길이');
+  assertEqual(loansData.loans.length,
+    loansData.counts.active + loansData.counts.reserved + loansData.counts.returned, '목록 길이(3상태)');
 });
 test('대여 중 내역 — 소유자 → 대여자 · 일시 · 반납 예정일 · 상태', () => {
   const item = loansData.loans.find(l => l.gameName === '테스트 전달게임' && l.state === 'active');
@@ -1844,28 +1853,33 @@ const allocCols = (await sql('PRAGMA table_info(allocations)')).map(r => r.name)
 const schemaSql = fs.readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
 const allocateJs = fs.readFileSync(new URL('../functions/api/allocations/[id].js', import.meta.url), 'utf8');
 const activateBranch = allocateJs.slice(allocateJs.indexOf("if (action === 'activate')"), allocateJs.indexOf("if (action === 'return')"));
-test('주제 분류 칩 바로 위 대여 중 버튼 · 0건까지 표시', () => {
-  assert(appJs.includes('📦 현재 대여 중'), '버튼 문구');
-  assert(appJs.includes('data-action="toggle-loans"'), '클릭 동작');
-  assert(appJs.indexOf('id="loanBar"') > -1, '대여 중 바');
+test('주제 분류 칩 바로 위 3배너 — 대여 요청 · 현재 대여 중 · 반납 완료 (0건도 표시)', () => {
+  assert(appJs.includes('function loansTabHtml()'), '배너 묶음');
+  assert(appJs.includes("box('reserved', '대여 요청', l.reservedCount)"), '대여 요청 배너');
+  assert(appJs.includes("box('active', '현재 대여 중', l.activeCount)"), '현재 대여 중 배너');
+  assert(appJs.includes("box('returned', '반납 완료', l.returnedCount)"), '반납 완료 배너');
+  assert(appJs.indexOf('id="loanBar"') > -1, '대여 현황 바');
   assert(appJs.indexOf('id="loanBar"') < appJs.indexOf('id="catChips"'), '분류 칩보다 위');
-  assert(appJs.includes('Number(l.activeCount) || 0'), '0건도 숫자로');
+  assert(appJs.includes("Number(num) || 0"), '0건도 숫자로');
   assert(appJs.includes('건</span>'), '건 표기');
+  assert(appJs.includes("data-action=\"loan-open\""), '배너 클릭');
+  for (const s of ['st-reserved', 'st-active', 'st-returned']) assert(appCss.includes('.loan-tab.' + s), '배너 색 ' + s);
 });
 test('클릭하면 소유자 → 대여자 · 일시 · 반납일 · 상태 내역', () => {
   assert(appJs.includes('function loanPanelHtml()'), '내역 패널');
   assert(appJs.includes('님 소유'), '원소유자 표기');
-  assert(appJs.includes("' 님' + (active ? ' 대여 중' : ' 대여 요청')"), '대여자 표기');
-  assert(appJs.includes("(active ? '변경 ' : '신청 ')"), '마지막 변경(대여/신청) 일시');
+  assert(appJs.includes("' 님 · ' + label"), '대여자 · 상태 표기');
+  assert(appJs.includes("const timeLabel = l.state === 'reserved' ? '신청 ' : '변경 '"), '마지막 변경(대여/신청) 일시');
   assert(appJs.includes('">반납 \' + (l.dueDate ? fmtShort(l.dueDate) : \'미정\')'), '반납 예정일');
-  assert(appJs.includes("badge(active ? 'active' : 'reserved')"), '상태 배지');
+  assert(appJs.includes('badge(l.state)'), '4상태 배지');
   assert(appJs.includes("연장 ' + (Number(l.extendedCount) || 1) + '회"), '연장 표시');
-  assert(appJs.includes('아직 전달 전 · 대여 요청'), '대여 요청 구분');
+  assert(appJs.includes('LOAN_FILTERS'), '4부류 필터 칩');
   assert(appJs.includes('function loanRowHtml(l)'), '내역 한 줄');
 });
-test('표도 대여 중만 추리기 · 같은 버튼/돌아가기로 즉시 해제', () => {
-  assert(appJs.includes('function openLoans()'), '열기');
-  assert(appJs.includes("state.games.loan = 'active'"), '표 필터');
+test('배너를 누르면 그 상태만 추리기 · 같은 배너/돌아가기로 즉시 해제', () => {
+  assert(appJs.includes('function openLoans(which)'), '열기');
+  assert(appJs.includes("const target = which || 'active'"), '배너 상태로 열기');
+  assert(appJs.includes('state.games.loan = target'), '표 필터');
   assert(appJs.includes("params.set('loan', g.loan)"), 'API 필터 전달');
   assert(appJs.includes('function closeLoans()'), '닫기');
   assert(appJs.includes("if (action === 'toggle-loans') { toggleLoans(); return; }"), '같은 버튼 재클릭 토글');
@@ -2034,10 +2048,10 @@ test('상태 변경 뒤 대여 중 건수·현 위치·목록을 한 번에 새�
   assert(chunk.includes('updateGamesTable()'), '📍 현 위치 표 다시 그리기');
 });
 
-test('받았어요·반납했어요·연장·취소가 모두 공통 새로고침을 부름', () => {
+test('상태 선택·받았어요·반납·연장·취소가 모두 공통 새로고침을 부름', () => {
   const blocks = {
+    '상태 선택기': appJs.slice(appJs.indexOf("const sel = ev.target.closest('[data-alloc-state]')"), appJs.indexOf("const cb = ev.target.closest('[data-cand-check]')")),
     '받았어요/취소': appJs.slice(appJs.indexOf("if (action === 'alloc-activate'"), appJs.indexOf("if (action === 'alloc-return')")),
-    '이번 주 전달/수령': appJs.slice(appJs.indexOf("if (action === 'week-activate')"), appJs.indexOf("if (action === 'week-return')")),
     '반납했어요': appJs.slice(appJs.indexOf("if (form.id === 'returnForm')"), appJs.indexOf("if (form.id === 'noteEditForm')")),
     '연장': appJs.slice(appJs.indexOf("if (form.id === 'extendForm')"), appJs.indexOf('/* 후보를 다시 그리는'))
   };
@@ -2093,7 +2107,7 @@ test('현 위치 시각 — 받았어요를 누른 순간(MM/DD HH:MM)', () => {
   const loan = loansActive.data.loans.find(l => l.id === rtAllocId);
   assertEqual(loan.changedKst, rtWhereActiveRow.changedKst, '대여 중 패널도 같은 변경 시각');
   assert(appJs.includes("'변경 ' + (w.changedKst || w.whenKst)"), '현 위치 줄에 변경 시각');
-  assert(appJs.includes("(active ? '변경 ' : '신청 ') + esc(l.changedKst || l.whenKst"), '대여 중 내역에도 변경 시각');
+  assert(appJs.includes("const timeLabel = l.state === 'reserved' ? '신청 ' : '변경 '"), '대여 내역에도 변경 시각');
 });
 
 await new Promise(r => setTimeout(r, 20));
@@ -2120,6 +2134,142 @@ test('반납했어요 → 대여 중 -1 · 현 위치 사라짐', () => {
   assertEqual(bootReturned.data.stats.activeLoans, bootActive.data.stats.activeLoans - 1);
   const item = rtWhereReturned.data.games.find(g => g.id === rtGameId);
   assertEqual((item.whereabouts || []).length, 0, '현 위치 없음');
+});
+
+/* =====================================================================
+   26. 대여 상태 3단계 통일 — 상태 변경은 내 대여 관리 한 곳에서
+   ===================================================================== */
+console.log('\n[26] 대여 상태 3단계 통일');
+const relChunk = appJs.slice(appJs.indexOf('const ALLOC_STATE_LABELS'), appJs.indexOf('/** 대여 상태 선택기'));
+const selectChunk = appJs.slice(appJs.indexOf('function allocStateSelectHtml'), appJs.indexOf('async function loadNeeds'));
+const stateFx = new Function(relChunk + selectChunk + '; return { statesForRelation, allocStateLabel, allocStateSelectHtml };')();
+
+test('관계(빌린 건·빌려준 건·내 보유분) 모두 같은 3단계', () => {
+  for (const rel of ['borrowed', 'lent', 'self']) {
+    assertDeep(stateFx.statesForRelation(rel), ['reserved', 'active', 'returned'], rel);
+  }
+  assertEqual(stateFx.allocStateLabel('reserved'), '대여 요청');
+  assertEqual(stateFx.allocStateLabel('active'), '대여 중');
+  assertEqual(stateFx.allocStateLabel('returned'), '반납 완료');
+  assertEqual(stateFx.allocStateLabel('confirmed'), 'confirmed', '반납 확인 상태 없음');
+});
+
+const lentSel = stateFx.allocStateSelectHtml({ id: 7, state: 'active', relation: 'lent' });
+const borrowSel = stateFx.allocStateSelectHtml({ id: 8, state: 'reserved', relation: 'borrowed' });
+test('상태 선택기 — 현재 상태 선택 · 3단계 옵션(반납 확인 없음) · 색 클래스', () => {
+  assert(lentSel.includes('data-alloc-state="7"'), '대여 번호');
+  assert(lentSel.includes('class="state-select st-active"'), '현재 상태 색');
+  assert(lentSel.includes('<option value="active" selected>대여 중</option>'), '현재 상태 선택');
+  for (const label of ['대여 요청', '반납 완료']) assert(lentSel.includes('>' + label + '<'), label);
+  assert(!lentSel.includes('반납 확인'), '반납 확인 없음');
+  assertEqual((lentSel.match(/<option /g) || []).length, 3, '옵션 3개');
+  assert(borrowSel.includes('st-reserved'), '빌린 건 예약 색');
+});
+
+/* 서버 — 상태 직접 바꾸기 · 권한 · 반납 완료 즉시 가용 수량 원복 */
+const stGame = await call(gamesApi, 'POST', { token: tokens[3], body: { name: '테스트 상태통일', category: '수학', qty: 2 } });
+const stGameId = stGame.data.game.id;
+const stNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: stGameId, qty: 1, useDate: TODAY } });
+const stAlloc = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(stNeed.data.need.id) },
+  body: { picks: [{ memberId: 3, qty: 1 }] }
+});
+const stAllocId = stAlloc.data.need.allocations.find(a => !a.isSelf).id;
+const stGames1 = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 상태통일') });
+test('대여 요청 상태 — 소유자 가용이 1개 돌아간 상태로 시작', () => {
+  assertEqual(stAlloc.status, 200);
+  const g = stGames1.data.games.find(x => x.id === stGameId);
+  assertEqual(g.qty[3], 2, '이민아 보유 2');
+  assertEqual(g.available[3], 1, '대여 요청 중엔 가용 1');
+  assertEqual((g.whereabouts || []).length, 1, '현 위치에 대여 요청');
+});
+
+const stBad = await call(allocationApi, 'PATCH', { token: tokens[1], params: { id: String(stAllocId) }, body: { action: 'status', state: 'nonsense' } });
+test('없는 상태 값은 400', () => assertEqual(stBad.status, 400));
+
+const stReturned = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(stAllocId) }, body: { action: 'status', state: 'returned' }
+});
+const stGames2 = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 상태통일') });
+const stLoansReturned = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans?state=returned' });
+test('반납 완료 — 즉시 원소유자 가용 원복 · 현 위치에서 정리', () => {
+  assertEqual(stReturned.status, 200);
+  assertEqual(stReturned.data.allocation.state, 'returned');
+  assert(/^\d{2}\/\d{2} \d{2}:\d{2}$/.test(stReturned.data.changedKst), '변경 시각: ' + stReturned.data.changedKst);
+  const g = stGames2.data.games.find(x => x.id === stGameId);
+  assertEqual(g.available[3], 2, '가용 수량 1 → 2 원복');
+  assertEqual((g.whereabouts || []).length, 0, '현 위치 더 이상 타인 대여 중 아님');
+  assert(stLoansReturned.data.loans.some(l => l.id === stAllocId), '반납 완료 탭에 남음');
+  assert(!stLoansReturned.data.loans.some(l => l.id === stAllocId && l.state !== 'returned'), '반납 완료 상태');
+});
+
+const stConfirmGone = await call(allocationApi, 'PATCH', { token: tokens[3], params: { id: String(stAllocId) }, body: { action: 'status', state: 'confirmed' } });
+test('반납 확인 상태는 없음 — confirmed 는 400', () => assertEqual(stConfirmGone.status, 400));
+
+const stLoansAll = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
+const stHist = await call(historyApi, 'GET', { token: tokens[1], path: '/api/history?year=' + TODAY.slice(0, 4) + '&month=' + Number(TODAY.slice(5, 7)) });
+const stEntry = (stHist.data.entries || []).find(e => e.gameName === '테스트 상태통일');
+test('현황·이력에 반납 완료 내역이 남음 · confirmed 없음', () => {
+  assert(stLoansAll.data.counts.returned >= 1, '반납 완료 건수');
+  assert(stLoansAll.data.loans.some(l => l.id === stAllocId && l.state === 'returned'), '현황 목록');
+  assertEqual(stLoansAll.data.counts.confirmed, undefined, 'confirmed 집계 없음');
+  assert(stEntry, '이력에 남음');
+  assertEqual(stEntry.origin, 'site', '사이트 신규 기록');
+});
+
+/* 화면 — 상태 변경은 내 대여 관리 한 곳뿐 */
+test('이번 주·내 신청 현황은 상태 변경 버튼 없이 배지만', () => {
+  const weekCard = appJs.slice(appJs.indexOf('function weekCard('), appJs.indexOf('function mondayOf('));
+  assert(weekCard.includes('badge(i.state)'), '이번 주 카드 상태 배지');
+  assert(!weekCard.includes('data-action'), '이번 주 카드 상태 버튼 없음');
+  const allocRows = appJs.slice(appJs.indexOf('function allocRow('), appJs.indexOf('function bindNeedForm('));
+  assert(allocRows.includes('badge(a.state)'), '내 신청 현황 상태 배지');
+  assert(!allocRows.includes('alloc-activate'), '받았어요 버튼 없음');
+  assert(!allocRows.includes('alloc-return'), '반납 완료 버튼 없음');
+  assert(allocRows.includes('상태 변경은 내 대여 관리에서'), '변경 위치 안내');
+  assert(!appJs.includes("badge('active', '전달됨')"), '전달됨 따로 없음');
+});
+
+const stGamesActive = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 상태통일') + '&loan=active' });
+const stGamesReturned = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 상태통일') + '&loan=returned' });
+test('배너 → 표 필터 — 그 상태의 게임만 남기고 나머지는 빈 표', () => {
+  assertEqual(stGamesReturned.data.total, 1, '반납 완료 게임');
+  assertEqual(stGamesActive.data.total, 0, '대여 중 아님');
+});
+
+test('현황 패널 필터 칩 — 전체 · 대여 요청 · 대여 중 · 반납 완료', () => {
+  assert(appJs.includes("const LOAN_FILTERS = [['all', '전체'], ['reserved', '대여 요청'], ['active', '대여 중'], ['returned', '반납 완료']]"), '칩 목록');
+  const panel = appJs.slice(appJs.indexOf('function loanPanelHtml()'), appJs.indexOf('function loanRowHtml('));
+  assert(panel.includes('loanFilterChipsHtml()'), '패널에 필터');
+  assert(panel.includes("group('대여 요청', 'reserved'") && panel.includes("group('대여 중', 'active'") && panel.includes("group('반납 완료', 'returned'"), '3부류 묶음');
+  assert(!appJs.includes('confirmed'), '반납 확인 없음');
+  assert(appJs.includes("if (action === 'loan-filter')"), '칩 클릭');
+});
+
+test('3단계 색 — 대여 요청 노랑 · 대여 중 파랑 · 반납 완료 초록', () => {
+  assert(appCss.includes('.badge.reserved { background: #fef7e0; color: #b06000; }'), '대여 요청 노랑');
+  assert(appCss.includes('.badge.active { background: #e8f0fe; color: #1a73e8; }'), '대여 중 파랑');
+  assert(appCss.includes('.badge.returned { background: #e6f4ea; color: #137333; }'), '반납 완료 초록');
+  assert(!appCss.includes('confirmed'), '반납 확인 색 없음');
+  for (const s of ['reserved', 'active', 'returned']) assert(appCss.includes('.state-select.st-' + s), '선택기 색 ' + s);
+});
+
+/* 이력 — 기입 시각 · 시트/사이트 구분 */
+const histSite = (stHist.data.entries || []).find(e => e.gameName === '테스트 상태통일');
+const histSheetRow = await sqlOne("SELECT used_on FROM usage_log WHERE used_on LIKE '2027-%' LIMIT 1");
+console.log('  · 2027 시트 선데이터:', histSheetRow ? histSheetRow.used_on : '없음');
+test('이력 — 사이트 신규 기록에 기입 시각(MM/DD HH:MM)', () => {
+  assert(histSite, '이력 항목');
+  assertEqual(histSite.origin, 'site');
+  assert(/^\d{2}\/\d{2} \d{2}:\d{2}$/.test(histSite.createdKst), '기입 시각: ' + histSite.createdKst);
+  assert(appJs.includes(">기입 ' + esc(e.createdKst || '-')"), '표에 기입 시각');
+  assert(appJs.includes(">기입 ' + esc(it.createdKst || '-')"), '주별 칩에 기입 시각');
+});
+const hist2027 = await call(historyApi, 'GET', { token: tokens[1], path: '/api/history?year=2027&month=1' });
+test('2027년 시트 데이터도 회색(기존 시트 기록) · 기입 시각 없음', () => {
+  const sheetEntries = (hist2027.data.entries || []).filter(e => e.origin === 'sheet');
+  assert(sheetEntries.length > 0, '2027 시트 항목');
+  assert(sheetEntries.every(e => !e.createdKst), '시트 항목엔 기입 시각 없음');
 });
 
 /* ---------------- 결과 ---------------- */

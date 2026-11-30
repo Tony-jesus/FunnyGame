@@ -6,7 +6,7 @@
  */
 import { openDb } from '../_lib/db.js';
 import { requireMember } from '../_lib/session.js';
-import { json, fail, isValidDate, todayKst, weekRange } from '../_lib/http.js';
+import { json, fail, isValidDate, todayKst, weekRange, kstStamp } from '../_lib/http.js';
 
 export async function onRequestGet(context) {
   const env = (context && context.env) || {};
@@ -23,7 +23,7 @@ export async function onRequestGet(context) {
   const me = auth.session.memberId;
 
   const res = await db.prepare(
-    `SELECT a.id, a.qty, a.state, a.due_date, a.extended_count, a.memo,
+    `SELECT a.id, a.qty, a.state, a.due_date, a.extended_count, a.memo, a.updated_at, a.created_at,
             n.id AS need_id, n.member_id AS requester_id, n.use_date,
             rm.name AS requester_name, rm.short_name AS requester_short, rm.color AS requester_color,
             a.provider_member_id AS provider_id,
@@ -56,6 +56,7 @@ export async function onRequestGet(context) {
       gameName: r.game_name,
       qty: Number(r.qty) || 0,
       state: r.state,
+      changedKst: kstStamp(r.updated_at || r.created_at),
       useDate: r.use_date,
       dueDate: r.due_date,
       extendedCount: Number(r.extended_count) || 0,

@@ -1,5 +1,7 @@
 /**
  * PATCH /api/allocations/:id — 대여 상태 바꾸기
+ *   { action: 'status', state }         상태 직접 선택 (reserved 대여 요청 · active 대여 중 ·
+ *                                       returned 반납 완료)
  *   { action: 'activate' }                  예약 → 대여 중 (받았을 때)
  *   { action: 'return' }                    대여 중 → 반납 완료 (가용 수량 즉시 복구)
  *   { action: 'extend', dueDate, memo }     기간 연장 (연장 횟수 +1, 새 반납 예정일)
@@ -10,7 +12,10 @@ import { openDb } from '../../_lib/db.js';
 import { requireMember } from '../../_lib/session.js';
 import { getAllocation, recomputeNeedStatus } from '../../_lib/needs.js';
 import { recordReturnNote } from '../../_lib/notes.js';
-import { json, fail, readJson, isValidDate, todayKst, cleanText } from '../../_lib/http.js';
+import { json, fail, readJson, isValidDate, todayKst, cleanText, kstStamp } from '../../_lib/http.js';
+
+/** 화면과 같은 3단계 — 대여 요청 · 대여 중 · 반납 완료 */
+export const ALLOC_STATES = ['reserved', 'active', 'returned'];
 
 function idOf(context) {
   const id = Number(context.params && context.params.id);
@@ -57,6 +62,33 @@ export async function onRequestPatch(context) {
   const action = cleanText(body.action, 20);
   const now = new Date().toISOString();
   const today = todayKst();
+
+  if (action === 'status') {
+    const target = cleanText(body.state, 20);
+    if (!ALLOC_STATES.includes(target)) {
+      return fail('상태는 대여 요청(reserved) · 대여 중(active) · 반납 완료(returned) 중 하나여야 합니다.', 400, { states: ALLOC_STATES });
+    }
+    if (row.state === 'cancelled') return fail('취소된 대여 건입니다.', 409, { state: row.state });
+    if (row.state === target) {
+      return json({ ok: true, allocation: await getAllocation(db, id), unchanged: true, changedKst: kstStamp(row.updated_at) });
+    }
+    const sets = ['state = ?', 'updated_at = ?'];
+    const params = [target, now];
+    if (target === 'active') { sets.push('activated_at = COALESCE(activated_at, ?)'); params.push(now); }
+    if (target === 'returned') {
+      sets.push('returned_at = COALESCE(returned_at, ?)'); params.push(today);
+    }
+    params.push(id);
+    await db.prepare('UPDATE allocations SET ' + sets.join(', ') + ' WHERE id = ?').bind(...params).run();
+    return json({
+      ok: true,
+      allocation: await getAllocation(db, id),
+      statusChanged: target,
+      changedAt: now,
+      changedKst: kstStamp(now),
+      availabilityRestored: target === 'returned'
+    });
+  }
 
   if (action === 'activate') {
     if (row.state !== 'reserved') return fail('아직 받기 전인 건만 대여 중으로 바꿀 수 있습니다.', 409, { state: row.state });
@@ -105,5 +137,5 @@ export async function onRequestPatch(context) {
     return json({ ok: true, allocation: await getAllocation(db, id), needStatus: status });
   }
 
-  return fail("action 은 'activate' · 'return' · 'extend' · 'cancel' 중 하나여야 합니다.", 400);
+  return fail("action 은 'status' · 'activate' · 'return' · 'extend' · 'cancel' 중 하나여야 합니다.", 400);
 }

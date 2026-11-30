@@ -16,7 +16,7 @@ const state = {
   needs: [],
   needsView: 'mine',
   holdsView: 'table',
-  loans: { open: false, loaded: false, items: [], activeCount: 0, reservedCount: 0, totals: null },
+  loans: { open: false, loaded: false, items: [], activeCount: 0, reservedCount: 0, returnedCount: 0, filter: 'all', totals: null },
   board: { from: '', to: '', range: 'all', status: 'all', memberId: 0, data: null },
   week: null,
   weekDate: todayISO(),
@@ -132,6 +132,22 @@ function avatar(id, cls) {
 function badge(stateName, label) {
   const map = { open: '부족', matched: '채움', reserved: '대여 요청', active: '대여 중', returned: '반납 완료', cancelled: '취소', overdue: '기한 지남', self: '내 보유분', sheet: '시트', rental: '대여' };
   return '<span class="badge ' + stateName + '">' + esc(label || map[stateName] || stateName) + '</span>';
+}
+
+/* 대여 상태 3단계 — 화면마다 같은 이름과 색을 씁니다. */
+const ALLOC_STATE_LABELS = { reserved: '대여 요청', active: '대여 중', returned: '반납 완료', cancelled: '취소' };
+function allocStateLabel(state) { return ALLOC_STATE_LABELS[state] || state; }
+/** 관계(빌린 것·빌려준 것·내 보유분)와 상관없이 같은 3단계 */
+function statesForRelation(relation) {
+  return ['reserved', 'active', 'returned'];
+}
+/** 대여 상태 선택기 (내 대여 관리) */
+function allocStateSelectHtml(a) {
+  const opts = statesForRelation(a.relation);
+  if (!opts.includes(a.state)) opts.push(a.state);
+  return '<select class="state-select st-' + a.state + '" data-alloc-state="' + a.id + '" data-rel="' + a.relation + '" aria-label="대여 상태">' +
+    opts.map(s => '<option value="' + s + '"' + (s === a.state ? ' selected' : '') + '>' + allocStateLabel(s) + '</option>').join('') +
+    '</select>';
 }
 function claimText(claims) {
   return (claims || []).map(c =>
@@ -367,66 +383,86 @@ function renderHolds(main) {
 /* =====================================================================
    📦 현재 대여 중 N건 — 누구에게서 누구에게 있는지 한눈에
    ===================================================================== */
-/** 주제 분류 칩 바로 위의 큰 버튼 (0건일 때도 0건으로) */
+/** 주제 분류 칩 바로 위 — 대여 요청 · 현재 대여 중 · 반납 완료 세 배너 (색은 상태별로) */
 function loansTabHtml() {
   const l = state.loans;
-  const n = Number(l.activeCount) || 0;
-  const r = Number(l.reservedCount) || 0;
-  return '<button class="loan-tab' + (l.open ? ' open' : '') + '" data-action="toggle-loans" aria-expanded="' + (l.open ? 'true' : 'false') + '" ' +
-      'title="지금 누구에게 있는지 한눈에 보기">' +
-    '📦 현재 대여 중 <span class="loan-tab-num">' + n + '건</span>' +
-    (r ? '<span class="loan-tab-sub">대여 요청 ' + r + '건</span>' : '') +
-    '<span class="loan-tab-hint">' + (l.open ? '누르면 전체 보기로 돌아갑니다' : '누구에게서 누구에게 있는지 한눈에') + '</span>' +
-  '</button>';
+  const cur = l.open ? (l.filter || 'active') : '';
+  const box = (stateName, label, num) =>
+    '<button class="loan-tab st-' + stateName + (cur === stateName ? ' open' : '') + '" data-action="loan-open" data-state="' + stateName + '" ' +
+      'aria-expanded="' + (cur === stateName ? 'true' : 'false') + '" title="' + label + ' 목록 보기">' +
+      label + ' <span class="loan-tab-num">' + (Number(num) || 0) + '건</span>' +
+    '</button>';
+  return '<div class="loan-tabs">' +
+    box('reserved', '대여 요청', l.reservedCount) +
+    box('active', '현재 대여 중', l.activeCount) +
+    box('returned', '반납 완료', l.returnedCount) +
+  '</div>';
 }
 
-/** 펼쳤을 때의 대여 중 내역 — 게임명 · 소유자 → 대여자 · 일시 · 반납일 · 상태 */
+/** 펼쳤을 때의 대여 현황 — 대여 요청 · 대여 중 · 반납 완료 3부류 필터 */
+const LOAN_FILTERS = [['all', '전체'], ['reserved', '대여 요청'], ['active', '대여 중'], ['returned', '반납 완료']];
+const LOAN_STATE_COLORS = { reserved: '#e0a800', active: '#1a73e8', returned: '#137333' };
+function loanFilterChipsHtml() {
+  const l = state.loans;
+  const items = l.items || [];
+  const counts = { all: items.length, active: 0, reserved: 0, returned: 0 };
+  items.forEach(i => { if (counts[i.state] !== undefined) counts[i.state]++; });
+  const cur = l.filter || 'all';
+  return '<div class="chips loan-chips">' + LOAN_FILTERS.map(([v, label]) =>
+    '<button class="chip st-' + v + (cur === v ? ' active' : '') + '" data-action="loan-filter" data-state="' + v + '">' + label +
+      '<span class="count">' + counts[v] + '</span></button>').join('') + '</div>';
+}
+
 function loanPanelHtml() {
   const l = state.loans;
   if (!l.open) return '';
-  if (!l.loaded) return '<div class="loan-panel"><div class="loan-empty">현재 대여 중 내역을 불러오는 중…</div></div>';
-  const act = (l.items || []).filter(i => i.state === 'active');
-  const res = (l.items || []).filter(i => i.state === 'reserved');
+  if (!l.loaded) return '<div class="loan-panel"><div class="loan-empty">대여 현황을 불러오는 중…</div></div>';
+  const filter = l.filter || 'all';
+  const list = (l.items || []).filter(i => filter === 'all' || i.state === filter);
+  const act = list.filter(i => i.state === 'active');
+  const res = list.filter(i => i.state === 'reserved');
+  const ret = list.filter(i => i.state === 'returned');
   const t = l.totals || {};
   const head = '<div class="loan-panel-head">' +
     '<div class="loan-summary"><b>📦 현재 대여 중 ' + (Number(t.loans) || 0) + '건</b>' +
+      '<span>대여 요청 ' + (Number(t.reserved) || 0) + ' · 반납 완료 ' + (Number(t.returned) || 0) + '</span>' +
       '<span>게임 ' + (Number(t.games) || 0) + '종 · 수량 ' + (Number(t.qty) || 0) + '개 · 빌려 간 사람 ' + (Number(t.holders) || 0) + '명</span>' +
-      (t.reserved ? '<span class="loan-summary-res">+ 대여 요청 ' + t.reserved + '건(아직 전달 전)</span>' : '') +
     '</div>' +
     '<span class="loan-panel-acts"><button class="btn small tonal" data-action="toggle-loans">← 전체 보기로 돌아가기</button></span>' +
   '</div>';
+  const group = (title, state, rows) => rows.length
+    ? '<div class="loan-sub-head"><span class="dot" style="background:' + (LOAN_STATE_COLORS[state] || '#9aa0a6') + '"></span>' + title + ' ' + rows.length + '건</div>' +
+      '<div class="loan-list">' + rows.map(loanRowHtml).join('') + '</div>'
+    : '';
   let body = '';
-  if (!act.length) {
-    body += '<div class="loan-empty">지금 대여 중인 게임이 없습니다. (0건)</div>';
+  if (!list.length) {
+    body = '<div class="loan-empty">' + (filter === 'all' ? '대여 중인 게임이 없습니다. (0건)' : allocStateLabel(filter) + ' 상태의 대여가 없습니다.') + '</div>';
   } else {
-    body += '<div class="loan-list">' + act.map(loanRowHtml).join('') + '</div>';
+    body = group('대여 요청', 'reserved', res) + group('대여 중', 'active', act) + group('반납 완료', 'returned', ret);
   }
-  if (res.length) {
-    body += '<div class="loan-sub-head">아직 전달 전 · 대여 요청 ' + res.length + '건</div>' +
-      '<div class="loan-list">' + res.map(loanRowHtml).join('') + '</div>';
-  }
-  return '<div class="loan-panel">' + head + body + '</div>';
+  return '<div class="loan-panel">' + head + loanFilterChipsHtml() + body + '</div>';
 }
 
 function loanRowHtml(l) {
-  const active = l.state === 'active';
+  const label = allocStateLabel(l.state);
   const flow = '<span class="loan-flow">' +
       '<span class="loan-who">' + avatar(l.ownerId) + '<b>' + esc(l.ownerName) + ' 님 소유</b></span>' +
       '<span class="loan-arrow">→</span>' +
-      '<span class="loan-who">' + avatar(l.holderId) + '<b>' + esc(l.holderName) + ' 님' + (active ? ' 대여 중' : ' 대여 요청') + '</b></span>' +
+      '<span class="loan-who">' + avatar(l.holderId) + '<b>' + esc(l.holderName) + ' 님 · ' + label + '</b></span>' +
     '</span>';
+  const timeLabel = l.state === 'reserved' ? '신청 ' : '변경 ';
   const meta = '<span class="loan-meta">' +
       '<span class="loan-qty">' + (Number(l.qty) || 0) + '개</span>' +
-      '<span>' + (active ? '변경 ' : '신청 ') + esc(l.changedKst || l.whenKst || '-') + '</span>' +
+      '<span>' + timeLabel + esc(l.changedKst || l.whenKst || '-') + '</span>' +
       '<span class="loan-due' + (l.overdue ? ' overdue' : '') + '">반납 ' + (l.dueDate ? fmtShort(l.dueDate) : '미정') + '</span>' +
     '</span>';
   const mine = l.relation === 'lent' ? '<span class="badge rental">내가 빌려준 것</span>'
     : l.relation === 'borrowed' ? '<span class="badge self">내가 빌린 것</span>' : '';
-  const badges = '<span class="loan-badges">' + badge(active ? 'active' : 'reserved') +
+  const badges = '<span class="loan-badges">' + badge(l.state) +
     (l.extended ? '<span class="badge warn">연장 ' + (Number(l.extendedCount) || 1) + '회</span>' : '') +
     (l.overdue ? badge('overdue') : '') + mine + '</span>';
   const note = l.ownerNote ? '<span class="loan-note">⚠ ' + esc(l.ownerNote) + '</span>' : '';
-  return '<div class="loan-row' + (active ? ' active' : '') + (l.relation === 'lent' ? ' lent' : (l.relation === 'borrowed' ? ' borrowed' : '')) + '">' +
+  return '<div class="loan-row ' + l.state + (l.relation === 'lent' ? ' lent' : (l.relation === 'borrowed' ? ' borrowed' : '')) + '">' +
     '<span class="loan-game"><b>' + esc(l.gameName) + '</b>' +
       (l.category ? '<small>' + esc(l.category) + '</small>' : '') + note + '</span>' +
     flow + meta + badges +
@@ -436,7 +472,8 @@ function loanRowHtml(l) {
 /** 대여 중 보기일 때 표 위에 붙는 안내 줄 */
 function loanHintHtml() {
   if (!state.loans.open) return '';
-  return '<div class="loan-filter-hint">📦 아래 표는 <b>현재 대여 중인 게임만</b> 보여 줍니다. ' +
+  const label = state.loans.filter && state.loans.filter !== 'all' ? allocStateLabel(state.loans.filter) : '대여';
+  return '<div class="loan-filter-hint">📦 아래 표는 <b>' + label + ' 상태인 게임만</b> 보여 줍니다. ' +
     '<button class="btn xs text" data-action="toggle-loans">전체 보기로 돌아가기</button></div>';
 }
 
@@ -456,6 +493,7 @@ async function loadLoans() {
     state.loans.items = data.loans || [];
     state.loans.activeCount = Number(data.count) || 0;
     state.loans.reservedCount = Number(data.reservedCount) || 0;
+    state.loans.returnedCount = Number(data.returnedCount) || 0;
     state.loans.totals = data.totals || null;
     state.loans.loaded = true;
     paintLoans();
@@ -494,9 +532,13 @@ async function refreshAfterLoanChange() {
 }
 
 /** 대여 중 보기 열기 — 아래 표도 대여 중인 게임만 추려 보여 줍니다. */
-function openLoans() {
+/** 배너를 누르면 그 상태 목록 + 아래 표 필터 · 같은 배너를 다시 누르면 해제 */
+function openLoans(which) {
+  const target = which || 'active';
+  if (state.loans.open && state.loans.filter === target) { closeLoans(); return; }
   state.loans.open = true;
-  state.games.loan = 'active';
+  state.loans.filter = target;
+  state.games.loan = target;
   state.games.offset = 0;
   paintLoans();
   loadLoans();
@@ -514,7 +556,7 @@ function closeLoans() {
 
 function toggleLoans() {
   if (state.loans.open) closeLoans();
-  else openLoans();
+  else openLoans('active');
 }
 
 /** 다른 화면으로 이동할 때 대여 중 보기·표 필터를 함께 닫습니다. */
@@ -1087,28 +1129,21 @@ function needListHtml() {
 }
 
 function allocRow(need, a) {
-  const acts = [];
   const meName = state.me ? state.me.name : '';
+  const stateHtml = badge(a.state) + (a.changedKst ? ' <span class="tiny muted">' + esc(a.changedKst) + '</span>' : '');
   if (a.isSelf) {
     return '<div class="alloc-row"><span class="who">' + avatar(need.memberId) + esc(need.memberName) + ' 님 소유</span><span class="badge self">내 보유분</span>' +
+      stateHtml +
       '<span class="muted">' + a.qty + '개 · ' + fmtDate(a.dueDate || need.useDate) + '까지</span>' +
       '<span class="dir">→ ' + esc(meName) + ' 님이 사용</span></div>';
-  }
-  if (a.state === 'reserved') {
-    acts.push('<button class="btn xs tonal" data-action="alloc-activate" data-id="' + a.id + '">받았어요</button>');
-    acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
-    acts.push('<button class="btn xs text danger" data-action="alloc-cancel" data-id="' + a.id + '">취소</button>');
-  } else if (a.state === 'active') {
-    acts.push('<button class="btn xs tonal" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
-    acts.push('<button class="btn xs tonal" data-action="alloc-return" data-id="' + a.id + '">반납 완료</button>');
   }
   const overdue = a.dueDate && a.dueDate < todayISO() && (a.state === 'reserved' || a.state === 'active');
   return '<div class="alloc-row">' +
     '<span class="who">' + avatar(a.providerId) + esc(a.ownerName || a.providerName) + ' 님 소유</span>' +
-    badge(a.state) + (overdue ? badge('overdue') : '') +
+    stateHtml + (overdue ? badge('overdue') : '') +
     '<span class="muted">' + a.qty + '개 · ' + fmtDate(a.dueDate) + (a.extendedCount ? ' · 연장 ' + a.extendedCount + '회' : '') + '</span>' +
     '<span class="dir">→ ' + esc(meName) + ' 님께 전달</span>' +
-    '<span class="spacer"></span><span class="acts">' + acts.join('') + '</span></div>';
+    '<span class="spacer"></span><span class="acts"><span class="tiny muted">상태 변경은 내 대여 관리에서</span></span></div>';
 }
 
 function bindNeedForm() {
@@ -1456,21 +1491,8 @@ function weekCard(title, groups, hint, kind) {
         const dir = (kind === 'returnToGive' || kind === 'returnToGet')
           ? '→ ' + esc(owner) + ' 님께 반납'
           : '→ ' + esc(target) + ' 님께 전달';
-        const act = kind === 'returnToGive'
-          ? '<button class="btn xs filled" data-action="week-return" data-id="' + i.allocationId + '" data-label="반납 완료" data-dir="give"' +
-            ' data-game="' + esc(i.gameName) + '" data-qty="' + i.qty + '" data-owner="' + esc(owner) + '" data-target="' + esc(target) + '">반납 완료</button>'
-          : kind === 'returnToGet'
-          ? '<button class="btn xs tonal" data-action="week-return" data-id="' + i.allocationId + '" data-label="돌려받았음" data-dir="get"' +
-            ' data-game="' + esc(i.gameName) + '" data-qty="' + i.qty + '" data-owner="' + esc(owner) + '" data-target="' + esc(target) + '">돌려받았음</button>'
-          : kind === 'giving'
-          ? (i.state === 'active'
-            ? badge('active', '전달됨')
-            : '<button class="btn xs tonal" data-action="week-activate" data-id="' + i.allocationId + '" data-label="전달 완료">전달 완료</button>')
-          : kind === 'receiving'
-          ? (i.state === 'active'
-            ? badge('active', '수령됨')
-            : '<button class="btn xs tonal" data-action="week-activate" data-id="' + i.allocationId + '" data-label="수령 완료">수령 완료</button>')
-          : '';
+        // 상태 변경은 '내 대여 관리'에서만 — 여기서는 같은 색·같은 이름의 상태 배지만 읽기 전용으로
+        const act = badge(i.state) + (i.changedKst ? ' <span class="tiny muted">' + esc(i.changedKst) + '</span>' : '');
         return '<div class="witem">' +
           '<span class="g"><span class="owner">' + esc(owner) + ' 님 소유</span> · ' + esc(i.gameName) +
             (i.ownerNote ? ' <span class="note-line">⚠ ' + esc(i.ownerNote) + '</span>' : '') +
@@ -1524,19 +1546,11 @@ function rentalsRows(items) {
   if (!items.length) return '<tr><td colspan="8"><div class="empty"><div class="big">📦</div><b>해당하는 대여 건이 없습니다.</b></div></td></tr>';
   return items.map(a => {
     const acts = [];
-    if (a.relation !== 'self' && a.state === 'reserved') {
-      acts.push('<button class="btn xs tonal" data-action="alloc-activate" data-id="' + a.id + '">받았어요</button>');
-      if (a.relation === 'borrowed') {
-        acts.push('<button class="btn xs tonal" data-action="alloc-return" data-id="' + a.id + '" data-label="반납했어요">반납했어요</button>');
-      }
+    if (a.state === 'reserved' || a.state === 'active') {
       acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
+    }
+    if (a.state === 'reserved') {
       acts.push('<button class="btn xs text danger" data-action="alloc-cancel" data-id="' + a.id + '">취소</button>');
-    } else if (a.relation === 'borrowed' && a.state === 'active') {
-      acts.push('<button class="btn xs tonal" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
-      acts.push('<button class="btn xs tonal" data-action="alloc-return" data-id="' + a.id + '">반납 완료</button>');
-    } else if (a.relation === 'lent' && a.state === 'active') {
-      acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
-      acts.push('<button class="btn xs text" data-action="alloc-return" data-id="' + a.id + '">돌려받음</button>');
     }
     const meName = state.me ? state.me.name : '';
     const owner = a.ownerName || a.providerName;
@@ -1544,11 +1558,13 @@ function rentalsRows(items) {
       ? '<span class="badge rental">→ ' + esc(meName) + ' 님(나)에게</span>'
       : a.relation === 'lent' ? '<span class="badge self">→ ' + esc(a.requesterName) + ' 님께</span>'
       : '<span class="badge self">내가 사용</span>';
-    return '<tr>' +
+    return '<tr data-state="' + a.state + '">' +
       '<td class="name">' + esc(a.gameName) + (a.ownerNote ? '<span class="note-line">⚠ ' + esc(a.ownerNote) + '</span>' : '') + '<span class="cat">' + esc(a.category || '') + ' · <b>' + esc(owner) + ' 님 소유</b></span></td>' +
       '<td>' + rel + '</td>' +
       '<td><span class="qty">' + a.qty + '</span></td>' +
-      '<td>' + badge(a.state) + (a.overdue ? ' ' + badge('overdue') : '') + '</td>' +
+      '<td class="state-cell">' + allocStateSelectHtml(a) +
+        (a.changedKst ? '<small class="state-time">' + esc(a.changedKst) + '</small>' : '') +
+        (a.overdue ? ' ' + badge('overdue') : '') + '</td>' +
       '<td>' + fmtShort(a.useDate) + '</td>' +
       '<td>' + (a.dueDate ? fmtShort(a.dueDate) : '-') + '</td>' +
       '<td>' + (a.extendedCount ? a.extendedCount + '회' : '-') + '</td>' +
@@ -1593,10 +1609,10 @@ function renderHistory(main) {
   if (d.month) {
     const weeks = (d.weeks || []).map(w => {
       const chips = (w.items || []).map(it =>
-        '<span class="hchip ' + (it.origin === 'site' ? 'site' : 'sheet') + '" title="' + (it.origin === 'site' ? 'FunnyGame 사이트 기록' : '시트 기존 기록') + '">' +
+        '<span class="hchip ' + (it.origin === 'site' ? 'site' : 'sheet') + '" title="' + (it.origin === 'site' ? '11/30~ 사이트 신규 기록 (기입 ' + (it.createdKst || '-') + ')' : '기존 시트 기록') + '">' +
           '<b>' + fmtShort(it.date) + '</b> ' + esc(memberName(it.memberId)) + ' · ' + esc(it.gameName) +
           (it.source === 'rental' && it.ownerName ? ' <span class="own">' + esc(it.ownerName) + ' 님 소유</span>' : '') +
-          (it.origin === 'site' ? ' <span class="origin-dot">사이트</span>' : '') +
+          (it.origin === 'site' ? ' <span class="site-mark">기입 ' + esc(it.createdKst || '-') + '</span>' : '') +
         '</span>'
       ).join('');
       return '<div class="wgroup"><div class="who">' + fmtShort(w.weekStart) + ' ~ ' + fmtShort(w.weekEnd) + '</div>' +
@@ -1615,12 +1631,12 @@ function renderHistory(main) {
         '<td>' + esc(e.gameName) + '</td>' +
         '<td>' + ownerCell + '</td>' +
         '<td>' + (e.source === 'rental' ? badge('rental', '대여') : (e.source === 'self' ? badge('info', '본인 사용') : badge('sheet', '시트'))) +
-          (e.origin === 'site' ? ' <span class="site-mark">사이트</span>' : '') + '</td></tr>';
+          (e.origin === 'site' ? ' <span class="site-mark">기입 ' + esc(e.createdKst || '-') + '</span>' : '') + '</td></tr>';
     }).join('');
     const top = (d.topGames || []).map(g => '<span class="tag">' + esc(g.gameName) + '<b>' + g.count + '</b></span>').join('');
     monthSection = '<div class="grid-2" style="margin-top:16px">' +
       '<div class="card"><div class="card-head"><h3>' + d.month + '월 주별 사용</h3>' +
-        '<span class="legend hchip-legend"><span><i class="sw sheet"></i>시트 기존 기록</span><span><i class="sw site"></i>FunnyGame 사이트 기록</span></span></div>' +
+        '<span class="legend hchip-legend"><span><i class="sw sheet"></i>기존 시트 기록</span><span><i class="sw site"></i>11/30~ 사이트 신규 기록</span></span></div>' +
         (weeks || '<div class="empty">기록이 없습니다.</div>') + '</div>' +
       '<div class="card"><div class="card-head"><h3>많이 쓴 게임</h3></div><div class="tag-list">' + (top || '<span class="muted small">기록이 없습니다.</span>') + '</div></div>' +
       '</div>' +
@@ -1840,6 +1856,12 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (action === 'toggle-loans') { toggleLoans(); return; }
+  if (action === 'loan-open') { openLoans(el.dataset.state || 'active'); return; }
+  if (action === 'loan-filter') {
+    state.loans.filter = el.dataset.state || 'all';
+    paintLoans();
+    return;
+  }
   if (action === 'board-refresh') { loadBoard(); return; }
   if (action === 'board-range') {
     state.board.range = el.dataset.range || 'all';
@@ -2007,27 +2029,6 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'alloc-return') {
     openReturnModal(Number(el.dataset.id), el.dataset.label || '반납 완료');
-    return;
-  }
-  if (action === 'week-activate') {
-    const id = Number(el.dataset.id);
-    const label = el.dataset.label || '전달 완료';
-    try {
-      await api('allocations/' + id, { method: 'PATCH', body: { action: 'activate' } });
-      toast(label + ' — 대여 중으로 바꿨습니다.', 'success');
-      await refreshAfterLoanChange();
-    } catch (err) { toast(err.message, 'error'); }
-    return;
-  }
-  if (action === 'week-return') {
-    openReturnModal(Number(el.dataset.id), el.dataset.label || '반납 완료', {
-      gameName: el.dataset.game || '',
-      qty: Number(el.dataset.qty) || 0,
-      ownerName: el.dataset.owner || '',
-      providerName: el.dataset.owner || '',
-      requesterName: el.dataset.target || '',
-      relation: el.dataset.dir === 'get' ? 'lent' : 'borrowed'
-    });
     return;
   }
   if (action === 'open-notes') {
@@ -2332,6 +2333,21 @@ function openNeedDialog(gameId, gameName) {
 
 /* 매칭 모달 — 체크박스와 수량 연결 */
 document.addEventListener('change', (ev) => {
+  const sel = ev.target.closest('[data-alloc-state]');
+  if (sel) {
+    const id = Number(sel.dataset.allocState);
+    const target = sel.value;
+    (async () => {
+      try {
+        await api('allocations/' + id, { method: 'PATCH', body: { action: 'status', state: target } });
+        toast(allocStateLabel(target) + '으로 바꿨습니다.', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      await refreshAfterLoanChange();
+    })();
+    return;
+  }
   const cb = ev.target.closest('[data-cand-check]');
   if (!cb) return;
   const mid = cb.dataset.candCheck;

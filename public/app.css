@@ -305,6 +305,14 @@ table.grid .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-b
 .qty small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
 .qty small.warn { color: #b06000; }
 .qty small.good { color: var(--green); }
+/* 표의 멤버 칸 — 수량 아래 '가용 N' 줄 (한 줄씩) */
+table.grid td > small { display: block; font-size: 11px; line-height: 1.35; color: var(--muted); }
+table.grid td > small.warn { color: #b06000; }
+/* 빌려와서 지금 들고 있는 수량 — 원소유자 칸이 아니라 빌린 사람 칸에 */
+table.grid td small.onloan { display: block; margin-top: 2px; font-size: 11px; font-weight: 600; color: #174ea6; background: #e8f0fe; border-radius: 6px; padding: 0 4px; width: fit-content; white-space: nowrap; }
+/* 반납 예정일이 지난 대여 중 건 */
+table.grid td.name .where-line.late { background: #fce8e6; color: #c5221f; }
+table.grid td.name .where-line .late { color: #c5221f; font-weight: 700; margin-left: 4px; }
 .cell-btn { border: 0; background: transparent; cursor: pointer; padding: 4px; border-radius: 50%; line-height: 0; }
 .cell-btn:hover { background: #eef1f4; }
 .cell-btn svg { width: 15px; height: 15px; fill: #9aa0a6; }

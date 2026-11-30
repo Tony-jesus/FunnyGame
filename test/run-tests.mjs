@@ -2715,10 +2715,189 @@ test('화면 — 관리자 탭은 관리자 모드일 때만 · 일반 설정에
   assert(appJs.includes('reset-loans'), '리셋 API 호출');
 });
 
+/* =====================================================================
+   30. 대여 중은 반납 완료 전까지 매일 계속 '나가 있음' — 소유·현 위치 추적
+   ===================================================================== */
+console.log('\n[30] 대여 중 영속 추적 — use_date·due_date·isSelf 와 무관');
+
+const FUTURE = addDays(TODAY, 10);
+const LATER = addDays(TODAY, 40);
+
+/* 최세현(5)이 2개 보유 — 강신미(1)가 10일 뒤 사용으로 1개 대여 요청 → 받아서 대여 중 */
+const wtGame = await call(gamesApi, 'POST', { token: tokens[5], body: { name: '테스트 대여중추적', qty: 2 } });
+const wtId = wtGame.data.game.id;
+const wtPath = '/api/games?q=' + encodeURIComponent('테스트 대여중추적');
+const wtNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: wtId, qty: 1, useDate: FUTURE } });
+const wtPick = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(wtNeed.data.need.id) }, body: { picks: [{ memberId: 5, qty: 1 }] }
+});
+const wtAllocId = wtPick.data.need.allocations.find(a => !a.isSelf).id;
+const wtBefore = await call(gamesApi, 'GET', { token: tokens[1], path: wtPath });
+test('대여 요청(reserved)은 전과 같이 날짜 기준 — 미래 신청은 오늘 가용을 줄이지 않음', () => {
+  const g = wtBefore.data.games.find(x => x.id === wtId);
+  assert(g, '게임 행');
+  assertEqual(g.available[5], 2, '최세현 오늘 가용 2');
+  assertEqual((g.onLoan || {})[1] || 0, 0, '아직 빌려온 수량 아님');
+  const w = (g.whereabouts || []).find(x => x.allocationId === wtAllocId);
+  assert(w, '현 위치 줄');
+  assertEqual(w.state, 'reserved');
+});
+
+const wtAct = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(wtAllocId) }, body: { action: 'status', state: 'active' }
+});
+const wtToday = await call(gamesApi, 'GET', { token: tokens[1], path: wtPath });
+const wtFutureDay = await call(gamesApi, 'GET', { token: tokens[1], path: wtPath + '&date=' + FUTURE });
+const wtLater = await call(gamesApi, 'GET', { token: tokens[1], path: wtPath + '&date=' + LATER });
+test('대여 중(active)은 use_date 가 미래여도 오늘부터 원소유자 가용에서 빠짐', () => {
+  assertEqual(wtAct.status, 200);
+  assertEqual(wtAct.data.allocation.state, 'active');
+  const g = wtToday.data.games.find(x => x.id === wtId);
+  assertEqual(g.qty[5], 2, '보유 수량은 그대로 2');
+  assertEqual(g.available[5], 1, '최세현 오늘 가용 2 → 1');
+});
+test('반납 예정일이 지난 뒤에도, 먼 미래 날짜에도 계속 나가 있음 (날짜 무관)', () => {
+  const gF = wtFutureDay.data.games.find(x => x.id === wtId);
+  const gL = wtLater.data.games.find(x => x.id === wtId);
+  assertEqual(gF.available[5], 1, '사용일 당일도 가용 1');
+  assertEqual(gL.available[5], 1, '반납 예정일(사용일+7일)이 한참 지난 40일 뒤에도 가용 1');
+});
+test('표 칸 — 빌려간 사람(강신미) 칸에 +N 대여 중, 원소유자(최세현) 칸은 가용 감소', () => {
+  const g = wtLater.data.games.find(x => x.id === wtId);
+  assertEqual(g.onLoan[1], 1, '강신미 칸 +1 대여 중');
+  assertEqual(g.onLoan[5] || 0, 0, '최세현 칸에는 대여 중 없음');
+  assertEqual(g.selfUse[1] || 0, 0, '본인 보유 사용 아님');
+  assertEqual(g.available[5], 1, '원소유자 가용 감소');
+  assertEqual(g.qty[1], 0, '빌린 사람 보유 수량은 0 그대로');
+});
+test('📍 현 위치 — 대여 중 배지는 날짜가 바뀌어도 매일 유지', () => {
+  const g = wtLater.data.games.find(x => x.id === wtId);
+  const w = (g.whereabouts || []).find(x => x.allocationId === wtAllocId);
+  assert(w, '현 위치 유지');
+  assertEqual(w.state, 'active');
+  assertEqual(w.holderId, 1);
+  assertEqual(w.ownerId, 5);
+  assertEqual(w.isSelf, false);
+  assertEqual(w.overdue, false);
+  assertEqual(w.overdueDays, 0);
+});
+
+/* 대여 중인 1개는 다른 사람에게 다시 나가지 않음 */
+const wtNeed2 = await call(needsApi, 'POST', { token: tokens[2], body: { gameId: wtId, qty: 2, useDate: LATER } });
+const wtOver = await call(allocateApi, 'POST', {
+  token: tokens[2], params: { id: String(wtNeed2.data.need.id) }, body: { picks: [{ memberId: 5, qty: 2 }] }
+});
+test('대여 중으로 나가 있는 1개는 남에게 다시 배정되지 않음 (초과 배정 409)', () => {
+  assertEqual(wtNeed2.status, 201);
+  assertEqual(wtOver.status, 409);
+  assertEqual(wtOver.data.code, 'over_capacity');
+  assertEqual(wtOver.data.shortages[0].available, 1, '남은 1개만 가능');
+});
+
+/* 사용일 10일 전 · 반납 예정일 3일 전(기본 사용일+7일)으로 받은 대여 → 기한 지남 */
+const PAST_USE = addDays(TODAY, -10);
+const PAST_DUE = addDays(PAST_USE, 7);
+const pdNeed = await call(needsApi, 'POST', { token: tokens[2], body: { gameId: wtId, qty: 1, useDate: PAST_USE } });
+const pdPick = await call(allocateApi, 'POST', {
+  token: tokens[2], params: { id: String(pdNeed.data.need.id) }, body: { picks: [{ memberId: 5, qty: 1 }] }
+});
+const pdAllocId = pdPick.data.need.allocations.find(a => !a.isSelf).id;
+await call(allocationApi, 'PATCH', { token: tokens[2], params: { id: String(pdAllocId) }, body: { action: 'status', state: 'active' } });
+const wtOverdue = await call(gamesApi, 'GET', { token: tokens[1], path: wtPath });
+const pdLoans = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans?state=active' });
+test('반납 예정일이 지난 대여 중 — 가용은 그대로 빠져 있고 ⚠️ 반납 지연(D+3)', () => {
+  const g = wtOverdue.data.games.find(x => x.id === wtId);
+  assertEqual(g.available[5], 0, '최세현 가용 2 → 0 (둘 다 나가 있음)');
+  assertEqual(g.onLoan[2], 1, '윤정연 칸 +1 대여 중');
+  const w = (g.whereabouts || []).find(x => x.allocationId === pdAllocId);
+  assert(w, '현 위치 유지');
+  assertEqual(w.state, 'active');
+  assertEqual(w.overdue, true, '기한 지남');
+  assertEqual(w.overdueDays, 3, '반납 예정일(' + PAST_DUE + ')에서 3일 지남');
+  const row = pdLoans.data.loans.find(l => l.id === pdAllocId);
+  assert(row, '대여 현황 목록');
+  assertEqual(row.overdue, true);
+});
+
+const pdReturn = await call(allocationApi, 'PATCH', {
+  token: tokens[2], params: { id: String(pdAllocId) }, body: { action: 'status', state: 'returned' }
+});
+const wtAfterB = await call(gamesApi, 'GET', { token: tokens[1], path: wtPath });
+test('반납 완료한 1개만 원소유자에게 돌아오고, 나머지 대여 중은 그대로', () => {
+  assertEqual(pdReturn.status, 200);
+  const g = wtAfterB.data.games.find(x => x.id === wtId);
+  assertEqual(g.available[5], 1, '가용 0 → 1 (강신미 건은 아직 대여 중)');
+  assertEqual(g.onLoan[2] || 0, 0, '윤정연 +대여 중 사라짐');
+  assertEqual(g.onLoan[1], 1, '강신미는 그대로');
+  const ids = (g.whereabouts || []).map(w => w.allocationId);
+  assertEqual(ids.includes(pdAllocId), false, '반납한 건은 현 위치에서 정리');
+  assertEqual(ids.includes(wtAllocId), true, '대여 중인 건은 현 위치 유지');
+});
+
+const wtReturn = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(wtAllocId) }, body: { action: 'status', state: 'returned' }
+});
+const wtDone = await call(gamesApi, 'GET', { token: tokens[1], path: wtPath });
+test('모두 반납 완료해야 원소유자 가용 2로 원복 · 현 위치 0 · 대여 중 표시 0', () => {
+  assertEqual(wtReturn.status, 200);
+  const g = wtDone.data.games.find(x => x.id === wtId);
+  assertEqual(g.available[5], 2, '가용 1 → 2');
+  assertEqual((g.whereabouts || []).length, 0, '현 위치 정리');
+  assertEqual((g.onLoan || {})[1] || 0, 0, '대여 중 표시 사라짐');
+});
+
+/* 본인 보유분(내 보유 사용)도 같은 규칙 — isSelf 라고 예외 없음 */
+const sfGame = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 본인보유추적', qty: 2 } });
+const sfId = sfGame.data.game.id;
+const sfPath = '/api/games?q=' + encodeURIComponent('테스트 본인보유추적');
+const sfNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: sfId, qty: 1, useDate: addDays(TODAY, 5) } });
+const sfAlloc = (sfNeed.data.need.allocations || []).find(a => a.isSelf);
+const sfBefore = await call(gamesApi, 'GET', { token: tokens[1], path: sfPath });
+test('내 보유 사용(대여 요청)은 사용일 전에는 아직 차감되지 않음', () => {
+  assert(sfAlloc, '본인 배정');
+  assertEqual(sfBefore.data.games.find(g => g.id === sfId).available[1], 2);
+});
+await call(allocationApi, 'PATCH', { token: tokens[1], params: { id: String(sfAlloc.id) }, body: { action: 'status', state: 'active' } });
+const sfAfter = await call(gamesApi, 'GET', { token: tokens[1], path: sfPath + '&date=' + addDays(TODAY, 30) });
+test('본인 보유분도 대여 중이면 반납 완료 전까지 날짜와 상관없이 계속 빠져 있음', () => {
+  const g = sfAfter.data.games.find(x => x.id === sfId);
+  assertEqual(g.available[1], 1, '30일 뒤에도 가용 1');
+  assertEqual(g.selfUse[1], 1, '내 보유 사용 중 1');
+  assertEqual((g.onLoan || {})[1] || 0, 0, '빌려온 수량은 아님');
+  const w = (g.whereabouts || []).find(x => x.isSelf);
+  assert(w, '현 위치 본인 줄 유지');
+  assertEqual(w.state, 'active');
+});
+const sfReturn = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(sfAlloc.id) }, body: { action: 'status', state: 'returned' }
+});
+const sfDone = await call(gamesApi, 'GET', { token: tokens[1], path: sfPath });
+test('본인 보유분도 반납 완료를 눌러야 가용 2로 원복', () => {
+  assertEqual(sfReturn.status, 200);
+  const g = sfDone.data.games.find(x => x.id === sfId);
+  assertEqual(g.available[1], 2, '가용 1 → 2');
+  assertEqual(g.selfUse[1] || 0, 0, '내 보유 사용 표시 사라짐');
+  assertEqual((g.whereabouts || []).length, 0, '현 위치 정리');
+});
+
+/* 화면 — 표 칸의 +N 대여 중 · 📍 현 위치의 반납 지연 */
+test('화면 — 빌린 사람 칸에 `+N 대여 중` · 원소유자 칸의 가용 감소', () => {
+  assert(appJs.includes("+' + onLoan + ' 대여 중"), '+N 대여 중 셀');
+  assert(appJs.includes('class="onloan"'), 'onloan 클래스');
+  assert(appJs.includes('item.onLoan'), 'API 의 onLoan 사용');
+  assert(appCss.includes('td small.onloan'), 'onloan 스타일');
+});
+test('화면 — 반납 예정일이 지나면 📍 현 위치에 ⚠️ 반납 지연(D+N)', () => {
+  assert(appJs.includes('⚠️ 반납 지연'), '경고 문구');
+  assert(appJs.includes('w.overdue'), '서버 overdue 사용');
+  assert(appJs.includes('overdueDays'), '지난 일수');
+  assert(appCss.includes('.where-line.late'), '지연 줄 스타일');
+});
+
 /* 캐시 무력화 */
-test('캐시 무력화 — app.css/app.js ?v=20261130_5', () => {
-  assert(indexHtml.includes('app.css?v=20261130_5'), 'css 버전');
-  assert(indexHtml.includes('app.js?v=20261130_5'), 'js 버전');
+test('캐시 무력화 — app.css/app.js ?v=20261201_1', () => {
+  assert(indexHtml.includes('app.css?v=20261201_1'), 'css 버전');
+  assert(indexHtml.includes('app.js?v=20261201_1'), 'js 버전');
 });
 
 /* ---------------- 결과 ---------------- */

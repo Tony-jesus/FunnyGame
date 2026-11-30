@@ -2,7 +2,7 @@
  * GET  /api/games — 보유 보드게임 목록 (검색·분류 필터·5명 수량·실시간 가용 수량)
  * POST /api/games — 새 게임(또는 기타 물품) 추가 + 내 보유 수량 설정
  */
-import { openDb, listMembers, busyMap, claimsMap, availableQty, getMember } from '../_lib/db.js';
+import { openDb, listMembers, busyMap, claimsMap, availableQty, borrowedInMap, getMember } from '../_lib/db.js';
 import { notesForGames } from '../_lib/notes.js';
 import { requireMember } from '../_lib/session.js';
 import { json, fail, readJson, cleanText, todayKst, isValidDate, clampInt, kstStamp } from '../_lib/http.js';
@@ -96,19 +96,27 @@ export async function onRequestGet(context) {
   const busy = await busyMap(db, date, ids);
   const claims = await claimsMap(db, date, ids);
   const noteMap = await notesForGames(db, ids);
-  const whereabouts = await whereaboutsMap(db, ids);
+  const borrowedIn = await borrowedInMap(db, ids);
+  const today = todayKst();
+  const whereabouts = await whereaboutsMap(db, ids, today);
   const members = await listMembers(db);
   const nameById = new Map(members.map(m => [m.id, m.name]));
 
   const items = games.map(g => {
     const qtyBy = {};
     const availableBy = {};
+    const onLoanBy = {};
+    const selfUseBy = {};
     let totalQty = 0;
     for (const m of members) {
       const qty = holdings.get(g.id + ':' + m.id) || 0;
       const used = busy.get(g.id + ':' + m.id) || 0;
+      const held = borrowedIn.get(g.id + ':' + m.id) || { borrowed: 0, self: 0 };
       qtyBy[m.id] = qty;
       availableBy[m.id] = Math.max(0, qty - used);
+      /* 빌려와서 지금 들고 있는 수량 — 표의 빌린 사람 칸에 `+N 대여 중` */
+      onLoanBy[m.id] = held.borrowed;
+      selfUseBy[m.id] = held.self;
       if (m.active) totalQty += qty;
     }
     const first = firstAdded.get(g.id) || null;
@@ -129,6 +137,8 @@ export async function onRequestGet(context) {
       firstOwnerName: firstOwnerId ? (nameById.get(firstOwnerId) || null) : null,
       qty: qtyBy,
       available: availableBy,
+      onLoan: onLoanBy,
+      selfUse: selfUseBy,
       totalQty,
       myAvailable: availableBy[auth.session.memberId] || 0,
       claims: claims.get(g.id) || [],
@@ -143,6 +153,7 @@ export async function onRequestGet(context) {
   return json({
     ok: true,
     date,
+    today,
     total,
     limit,
     offset,
@@ -156,13 +167,16 @@ export async function onRequestGet(context) {
  * 현 위치 — 지금 밖으로 나가 있거나(대여 중) 나갈 예정(대여 요청)인 건.
  *   · 본인 보유분을 자기가 쓰는 건(내가 사용)도 같은 3단계로 함께 보입니다.
  *     → owner·holder가 같은 사람(isSelf: true)으로 내려갑니다.
+ *   · 대여 중(active)은 use_date·due_date와 상관없이 반납 완료 전까지 매일 계속 나옵니다.
+ *     반납 예정일이 오늘(KST)보다 지났으면 overdue=true + overdueDays(며칠 지났는지).
  * → [{ allocationId, state, qty, holderId, holderName, ownerId, ownerName, isSelf,
- *      useDate, dueDate, when, whenKst, changed, changedKst }]
+ *      useDate, dueDate, overdue, overdueDays, when, whenKst, changed, changedKst }]
  *   · changed/changedKst = 마지막 상태 변경(받았어요·반납·연장) 시각 — 📍 현 위치에 표시
  */
-async function whereaboutsMap(db, gameIds) {
+async function whereaboutsMap(db, gameIds, today) {
   const map = new Map();
   if (!Array.isArray(gameIds) || !gameIds.length) return map;
+  const now = today || todayKst();
   const rows = await db.prepare(
     `SELECT a.id, a.qty, a.state, a.due_date, a.created_at, a.updated_at, a.activated_at,
             n.game_id, n.use_date, n.member_id AS holder_id, n.created_at AS need_created_at,
@@ -182,6 +196,9 @@ async function whereaboutsMap(db, gameIds) {
     const when = active ? (row.activated_at || row.created_at) : row.created_at;
     /* 마지막 상태 변경 시각 — 받았어요(activate) · 연장(extend) · 반납 후에도 남는 값 */
     const changed = row.updated_at || row.activated_at || row.created_at;
+    /* 반납 예정일이 지났는데 아직 반납 완료 전 — 매일 같이 보이는 경고 */
+    const overdue = !!(active && row.due_date && row.due_date < now);
+    const overdueDays = overdue ? Math.floor((new Date(now + 'T00:00:00Z').getTime() - new Date(row.due_date + 'T00:00:00Z').getTime()) / 86400000) : 0;
     if (!map.has(gameId)) map.set(gameId, []);
     map.get(gameId).push({
       allocationId: Number(row.id),
@@ -194,6 +211,8 @@ async function whereaboutsMap(db, gameIds) {
       isSelf: Number(row.holder_id) === Number(row.owner_id),
       useDate: row.use_date || null,
       dueDate: row.due_date || null,
+      overdue,
+      overdueDays,
       when: when || null,
       whenKst: kstStamp(when),
       changed: changed || null,

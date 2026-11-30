@@ -286,24 +286,35 @@ export async function getMember(db, id) {
 }
 
 /* ---------------- 수량(가용 수량) 계산 ----------------
- * busy(대여/사용 중) =
- *   같은 게임의 열려 있는(reserved·active) 배정 중, 그 날짜에 이미 나가 있는 수량
- *   · 다른 사람에게 빌려준 것: use_date ≤ date 이고 아직 반납 전 → 기한이 지나도 계속 '나가 있음'
- *   · 내가 쓰는 것(self): use_date 당일까지만 차감 (그날 쓰고 돌아옴)
+ * busy(대여/사용 중) = 그 날짜에 이미 나가 있는(원소유자 손을 떠난) 수량
+ *
+ * · 대여 중(active) — 물건은 이미 빌린 사람에게 있습니다.
+ *   → use_date 가 미래여도, due_date(반납 예정일)가 지났어도, 본인 보유분(isSelf)이어도
+ *     '반납 완료(returned)' 또는 '취소(cancelled)'로 바뀌기 전까지는 매일 계속 나가 있는 것으로 셉니다.
+ *     (반납 완료를 눌러야만 원소유자 가용 수량으로 돌아옵니다.)
+ * · 대여 요청(reserved) — 아직 건네받기 전이라 날짜 기준으로만 선점합니다.
+ *   · 다른 사람에게 줄 것: use_date ≤ date 이고 아직 반납 전 → 그날부터 계속 나가 있음
+ *   · 내가 쓰는 것(self): use_date 당일 하루만 차감 (그날 쓰고 돌아옴)
+ *
+ * ? 자리표시자 순서: date, date (BUSY_FILTER 안에서 고정)
  */
+export const BUSY_FILTER = `(a.state = 'active'
+          OR (n.use_date <= ?
+              AND (n.member_id <> a.provider_member_id OR COALESCE(a.due_date, n.use_date) >= ?)))`;
+
 export const BUSY_SELECT = `
   SELECT n.game_id AS game_id, a.provider_member_id AS member_id, COALESCE(SUM(a.qty), 0) AS qty
     FROM allocations a
     JOIN needs n ON n.id = a.need_id
    WHERE a.state IN ('reserved', 'active')
      AND n.status <> 'cancelled'
-     AND n.use_date <= ?
-     AND (n.member_id <> a.provider_member_id OR COALESCE(a.due_date, n.use_date) >= ?)`;
+     AND ` + BUSY_FILTER;
 
 /**
  * 선점 현황 — 그 날짜에 이미 나가 있는(가용 수량을 줄이고 있는) 대여·신청.
  * busyMap 과 똑같은 조건으로 세므로 '가용 0'의 이유가 그대로 보입니다.
- * → [{ memberId, memberName, ownerId, ownerName, qty, useDate, dueDate, createdAt, createdAtKst, isSelf }]
+ *   · 대여 중(active)은 날짜와 상관없이 반납 완료 전까지 계속 들어갑니다.
+ * → [{ memberId, memberName, ownerId, ownerName, qty, useDate, dueDate, createdAt, createdAtKst, state, isSelf }]
  */
 export async function claimsMap(db, date, gameIds) {
   const params = [date, date];
@@ -320,8 +331,7 @@ export async function claimsMap(db, date, gameIds) {
                JOIN members om ON om.id = a.provider_member_id
               WHERE a.state IN ('reserved', 'active')
                 AND n.status <> 'cancelled'
-                AND n.use_date <= ?
-                AND (n.member_id <> a.provider_member_id OR COALESCE(a.due_date, n.use_date) >= ?)`;
+                AND ` + BUSY_FILTER;
   if (Array.isArray(gameIds) && gameIds.length) {
     sql += ' AND n.game_id IN (' + gameIds.map(() => '?').join(',') + ')';
     params.push(...gameIds);
@@ -367,6 +377,36 @@ export async function busyMap(db, date, gameIds) {
   return map;
 }
 
+/**
+ * (게임, 회원)별 '지금 빌려와 들고 있는' 수량 — active(대여 중) 중 아직 반납 전인 건.
+ * 표에서 빌려간 사람 칸에 `+N 대여 중` 을 찍기 위한 값입니다.
+ *   · borrowed = 다른 사람에게서 빌려와 들고 있는 수량 (원소유자 → 이 사람으로 이동)
+ *   · self     = 자기 보유분을 자기가 쓰고 있는 수량
+ * → Map<'gameId:memberId', { borrowed, self }>
+ */
+export async function borrowedInMap(db, gameIds) {
+  const map = new Map();
+  if (!Array.isArray(gameIds) || !gameIds.length) return map;
+  const res = await db.prepare(
+    `SELECT n.game_id AS game_id, n.member_id AS member_id,
+            COALESCE(SUM(CASE WHEN n.member_id = a.provider_member_id THEN 0 ELSE a.qty END), 0) AS borrowed,
+            COALESCE(SUM(CASE WHEN n.member_id = a.provider_member_id THEN a.qty ELSE 0 END), 0) AS self_qty
+       FROM allocations a
+       JOIN needs n ON n.id = a.need_id
+      WHERE a.state = 'active'
+        AND n.status <> 'cancelled'
+        AND n.game_id IN (` + gameIds.map(() => '?').join(',') + `)
+      GROUP BY n.game_id, n.member_id`
+  ).bind(...gameIds).all();
+  for (const row of res.results || []) {
+    map.set(row.game_id + ':' + row.member_id, {
+      borrowed: Number(row.borrowed) || 0,
+      self: Number(row.self_qty) || 0
+    });
+  }
+  return map;
+}
+
 /** 수량을 줄일 때 지켜야 하는 최소값 — 오늘과 앞으로의 약속 날짜 중 가장 많이 나가 있는 수량 */
 export async function requiredQty(db, memberId, gameId, date) {
   const rows = await db.prepare(
@@ -399,8 +439,7 @@ export async function availableQty(db, memberId, gameId, date) {
                 AND n.game_id = ?
                 AND a.state IN ('reserved', 'active')
                 AND n.status <> 'cancelled'
-                AND n.use_date <= ?
-                AND (n.member_id <> a.provider_member_id OR COALESCE(a.due_date, n.use_date) >= ?)
+                AND ` + BUSY_FILTER + `
             ) AS busy
        FROM holdings h
       WHERE h.game_id = ? AND h.member_id = ?`

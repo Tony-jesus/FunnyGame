@@ -657,15 +657,20 @@ function gamesRows() {
     const cells = activeMembers().map(m => {
       const qty = item.qty[m.id] || 0;
       const avail = item.available[m.id] || 0;
+      const onLoan = (item.onLoan || {})[m.id] || 0;
       const mine = m.id === state.me.id;
       const availLine = qty > 0 && avail !== qty ? '<small class="' + (avail > 0 ? 'warn' : '') + '">가용 ' + avail + '</small>' : '';
+      /* 빌려와서 지금 들고 있는 수량 — 원소유자가 아니라 이 사람에게 있음 */
+      const onLoanLine = onLoan > 0
+        ? '<small class="onloan" title="다른 사람에게서 빌려와 지금 들고 있는 수량 (반납 완료 전까지 매일 표시)">+' + onLoan + ' 대여 중</small>'
+        : '';
       if (mine) {
         return '<td class="mine"><button class="qty cell-btn" style="display:inline-flex;gap:4px;align-items:center;padding:4px 8px;border-radius:8px" data-action="edit-hold" data-id="' + item.id + '" title="내 수량 수정">' +
           '<span class="qty ' + (qty ? '' : 'zero') + '">' + qty + '</span>' +
           '<svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:#9aa0a6"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"/></svg>' +
-          '</button>' + availLine + '</td>';
+          '</button>' + availLine + onLoanLine + '</td>';
       }
-      return '<td><span class="qty ' + (qty ? '' : 'zero') + '">' + qty + '</span>' + availLine + '</td>';
+      return '<td><span class="qty ' + (qty ? '' : 'zero') + '">' + qty + '</span>' + availLine + onLoanLine + '</td>';
     }).join('');
     const cat = [item.category, item.subcategory].filter(Boolean).join(' · ') || (item.kind === 'etc' ? '기타 물품' : '미분류');
     const addedLine = addedLineHtml(item);
@@ -698,22 +703,32 @@ function addedLineHtml(item) {
 }
 
 /** 📍 현 위치 — 지금 대여 중이거나 대여 요청된 건을 게임 이름 아래에 표시
+ *  · 대여 중(active)은 반납 완료 전까지 매일 계속 보입니다.
+ *  · 반납 예정일이 지났으면 `⚠️ 반납 지연 D+N` 을 함께 붙입니다.
  *  본인 보유분을 자기가 쓰는 건도 같은 줄로: `김선정 님 소유 → 김선정 님 (내 보유 사용)` */
 function whereaboutsHtml(item) {
   const list = item.whereabouts || [];
   if (!list.length) return '';
   return list.map(w => {
     const self = !!w.isSelf || w.holderId === w.ownerId;
+    const isActive = w.state === 'active';
+    /* 서버(KST)가 계산한 overdue 를 우선 — 없으면 반납 예정일로 직접 비교 */
+    const late = isActive && (w.overdue !== undefined
+      ? !!w.overdue
+      : !!(w.dueDate && w.dueDate < todayISO()));
+    const lateBadge = late
+      ? '<b class="late">⚠️ 반납 지연' + (Number(w.overdueDays) > 0 ? ' D+' + w.overdueDays : '') + '</b>'
+      : '';
     const parts = [];
     if (!self) parts.push(esc(w.ownerName) + ' 소유');
     parts.push(w.qty + '개');
     if (w.changedKst || w.whenKst) parts.push('변경 ' + (w.changedKst || w.whenKst));
-    if (w.state === 'active') {
+    if (isActive) {
       if (w.dueDate) parts.push('반납 ' + fmtShort(w.dueDate));
       if (self) {
-        return '<span class="where-line active self">📍 현 위치: ' + esc(w.ownerName) + ' 님 소유 → ' + esc(w.holderName) + ' 님 (내 보유 사용) 대여 중 (' + parts.join(' · ') + ')</span>';
+        return '<span class="where-line active self' + (late ? ' late' : '') + '">📍 현 위치: ' + esc(w.ownerName) + ' 님 소유 → ' + esc(w.holderName) + ' 님 (내 보유 사용) 대여 중 (' + parts.join(' · ') + ')' + lateBadge + '</span>';
       }
-      return '<span class="where-line active">📍 현 위치: ' + esc(w.holderName) + ' 대여 중 (' + parts.join(' · ') + ')</span>';
+      return '<span class="where-line active' + (late ? ' late' : '') + '">📍 현 위치: ' + esc(w.holderName) + ' 대여 중 (' + parts.join(' · ') + ')' + lateBadge + '</span>';
     }
     if (w.useDate) parts.push('사용 ' + fmtShort(w.useDate));
     if (self) {

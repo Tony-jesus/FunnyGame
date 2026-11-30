@@ -58,6 +58,17 @@ export function cleanText(value, maxLength) {
   return s;
 }
 
+/** 저장된 시각(UTC ISO) → 한국 시간 'MM/DD HH:MM' */
+export function kstStamp(value) {
+  const text = String(value || '');
+  if (!text) return '';
+  const d = new Date(text);
+  if (Number.isNaN(d.getTime())) return '';
+  const k = new Date(d.getTime() + 9 * 60 * 60 * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return p(k.getUTCMonth() + 1) + '/' + p(k.getUTCDate()) + ' ' + p(k.getUTCHours()) + ':' + p(k.getUTCMinutes());
+}
+
 /** 오늘 날짜(한국 시간) YYYY-MM-DD */
 export function todayKst() {
   const now = new Date();

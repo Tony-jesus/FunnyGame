@@ -10,6 +10,7 @@
  */
 
 import { createMockD1 } from './mock-d1.mjs';
+import fs from 'node:fs';
 
 import * as enterApi from '../functions/api/enter.js';
 import * as bootstrapApi from '../functions/api/bootstrap.js';
@@ -29,6 +30,9 @@ import * as memberApi from '../functions/api/members/[id].js';
 import * as bulkApi from '../functions/api/holdings/bulk.js';
 import * as gameNotesApi from '../functions/api/game-notes.js';
 import * as gameNoteApi from '../functions/api/game-notes/[id].js';
+import * as needsBoardApi from '../functions/api/needs/board.js';
+import * as repeatApi from '../functions/api/needs/[id]/repeat.js';
+import * as movesApi from '../functions/api/games/[id]/moves.js';
 
 /* ---------------- 테스트 도구 ---------------- */
 let passed = 0;
@@ -523,6 +527,16 @@ test('새 대여 기록이 이력에 대여(rental)로 표시', () => {
   assert(rental.ownerName, '원소유자 표시');
   assert(rental.requesterName, '받는 사람 표시');
 });
+test('주별 상세 — 그 주에 쓴 게임명과 대여 소유자', () => {
+  const week = histRental.data.weeks.find(w => USE_W >= w.weekStart && USE_W <= w.weekEnd);
+  assert(week && Array.isArray(week.items) && week.items.length > 0, '주별 내역');
+  const rental = week.items.find(i => i.date === USE_W && i.source === 'rental' && i.gameName === '고피쉬 자음모음');
+  assert(rental, '주별 대여 내역');
+  assertEqual(rental.memberId, 1);
+  assertEqual(rental.ownerName, '윤정연');
+  const selfItem = week.items.find(i => i.source === 'self');
+  assert(selfItem, '본인 사용 내역도 포함');
+});
 
 /* =====================================================================
    10. 설정 · 입장 코드 변경
@@ -864,6 +878,450 @@ const deactivateBusy = await call(memberApi, 'PATCH', { token: tokens[1], params
 test('빌려주는 중인 멤버는 비활성화 409', () => {
   assertEqual(deactivateBusy.status, 409);
   assertEqual(deactivateBusy.data.openAllocations > 0, true);
+});
+
+/* =====================================================================
+   14. 전체 멤버 현황 · 선점자 · 신청 시각
+   ===================================================================== */
+console.log('\n[14] 전체 멤버 현황 · 선점자 · 신청 시각');
+
+function kstStamp(iso) {
+  const d = new Date(iso);
+  const k = new Date(d.getTime() + 9 * 60 * 60 * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return p(k.getUTCMonth() + 1) + '/' + p(k.getUTCDate()) + ' ' + p(k.getUTCHours()) + ':' + p(k.getUTCMinutes());
+}
+const STAMP_RE = /^\d{2}\/\d{2} \d{2}:\d{2}$/;
+
+const BOARD_DATE = addDays(TODAY, 60);
+const BOARD_DATE2 = addDays(TODAY, 61);
+
+// A: 나 2 · 윤정연 2 — 내가 4개 신청 → 내 2 + 윤정연 2 = 채움
+const boardGameA = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 현황게임A', qty: 2 } });
+await call(bulkApi, 'POST', { token: tokens[1], body: { ownerId: 2, mode: 'add', text: '테스트 현황게임A 2' } });
+const boardGameAId = boardGameA.data.game.id;
+const boardNeedA = await call(needsApi, 'POST', {
+  token: tokens[1], body: { gameId: boardGameAId, qty: 4, useDate: BOARD_DATE, memo: '현황 테스트' }
+});
+const boardAllocA = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(boardNeedA.data.need.id) }, body: { auto: true }
+});
+// B: 나 1 — 3개 신청 → 부족 2
+const boardGameB = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 현황게임B', qty: 1 } });
+const boardNeedB = await call(needsApi, 'POST', {
+  token: tokens[1], body: { gameId: boardGameB.data.game.id, qty: 3, useDate: BOARD_DATE }
+});
+// C: 윤정연도 한 건 (다른 멤버 그룹)
+const boardGameC = await call(gamesApi, 'POST', { token: tokens[2], body: { name: '테스트 현황게임C', qty: 1 } });
+const boardNeedC = await call(needsApi, 'POST', {
+  token: tokens[2], body: { gameId: boardGameC.data.game.id, qty: 1, useDate: BOARD_DATE }
+});
+// D: 다른 날짜 1건
+const boardGameD = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 현황게임D', qty: 1 } });
+const boardNeedD = await call(needsApi, 'POST', {
+  token: tokens[1], body: { gameId: boardGameD.data.game.id, qty: 1, useDate: BOARD_DATE2 }
+});
+test('현황 준비 — 채움 1건 · 부족 1건 · 다른 멤버 1건 · 다른 날짜 1건', () => {
+  assertEqual(boardAllocA.status, 200);
+  assertEqual(boardAllocA.data.need.status, 'matched');
+  assertEqual(boardNeedB.data.need.status, 'open');
+  assertEqual(boardNeedC.data.need.status, 'matched');
+  assertEqual(boardNeedD.data.need.status, 'matched');
+});
+
+const board = await call(needsBoardApi, 'GET', {
+  token: tokens[1], path: '/api/needs/board?from=' + BOARD_DATE + '&to=' + BOARD_DATE
+});
+test('전체 멤버 현황 — 기간 안의 신청을 멤버별로 묶어 반환', () => {
+  assertEqual(board.status, 200);
+  assert(board.data.members.length >= 5, '멤버 목록');
+  assertEqual(board.data.totals.needs, 3);
+  assertEqual(board.data.totals.qty, 8);
+  assertEqual(board.data.totals.open, 1);
+  assertEqual(board.data.totals.matched, 2);
+  assertEqual(board.data.totals.shortage, 2);
+  const me = board.data.members.find(m => m.memberId === 1);
+  assertEqual(me.counts.needs, 2);
+  assertEqual(me.counts.open, 1);
+  assertEqual(me.shortage, 2);
+  assertEqual(board.data.members.find(m => m.memberId === 2).counts.needs, 1, '윤정연 1건');
+});
+const boardNeedARow = board.data.members.find(m => m.memberId === 1).needs.find(n => n.id === boardNeedA.data.need.id);
+test('멤버별 신청 — 내 보유·빌린 사람(원소유자)·부족·상태', () => {
+  assert(boardNeedARow, 'A 신청이 현황에 있음');
+  assertEqual(boardNeedARow.selfQty, 2);
+  assertEqual(boardNeedARow.borrowedQty, 2);
+  assertEqual(boardNeedARow.remaining, 0);
+  assertEqual(boardNeedARow.status, 'matched');
+  assertEqual(boardNeedARow.allocations.find(a => !a.isSelf).providerName, '윤정연', '원소유자 표시');
+  assertEqual(boardNeedARow.allocations.find(a => !a.isSelf).dueDate, addDays(BOARD_DATE, 7));
+});
+const boardNeedA1Row = await sqlOne('SELECT created_at FROM needs WHERE id = ?', [boardNeedA.data.need.id]);
+test('신청 시각을 한국 시간 MM/DD HH:MM 으로 반환', () => {
+  assert(STAMP_RE.test(boardNeedARow.createdAtKst), boardNeedARow.createdAtKst);
+  assertEqual(boardNeedARow.createdAtKst, kstStamp(boardNeedA1Row.created_at));
+});
+
+const boardMine = await call(needsBoardApi, 'GET', {
+  token: tokens[1], path: '/api/needs/board?from=' + BOARD_DATE + '&to=' + BOARD_DATE + '&memberId=1'
+});
+test('멤버 필터 — 한 사람 신청만', () => {
+  assertEqual(boardMine.data.totals.needs, 2);
+  assert(boardMine.data.members.filter(m => m.counts.needs > 0).every(m => m.memberId === 1));
+  assertEqual(boardMine.data.members.find(m => m.memberId === 1).counts.needs, boardMine.data.totals.needs);
+});
+const boardOpen = await call(needsBoardApi, 'GET', {
+  token: tokens[1], path: '/api/needs/board?from=' + BOARD_DATE + '&to=' + BOARD_DATE + '&status=open'
+});
+test('상태 필터 — 부족한 신청만', () => {
+  assertEqual(boardOpen.data.totals.needs, 1);
+  assert(boardOpen.data.members.every(m => m.needs.every(n => n.status === 'open')));
+  assertEqual(boardOpen.data.totals.matched, 0);
+});
+const boardD = await call(needsBoardApi, 'GET', {
+  token: tokens[1], path: '/api/needs/board?from=' + BOARD_DATE2 + '&to=' + BOARD_DATE2
+});
+test('날짜 범위 — 그 날 신청만', () => {
+  assertEqual(boardD.data.totals.needs, 1);
+  assertEqual(boardD.data.members.find(m => m.memberId === 1).needs[0].gameName, '테스트 현황게임D');
+});
+const badRange = await call(needsBoardApi, 'GET', {
+  token: tokens[1], path: '/api/needs/board?from=' + BOARD_DATE2 + '&to=' + BOARD_DATE
+});
+test('끝 날짜가 시작보다 앞서면 400', () => assertEqual(badRange.status, 400));
+
+const CLAIM_DATE = addDays(TODAY, 200);
+const CLAIM_DATE2 = addDays(TODAY, 220);
+
+// 선점: 나 1 · 이민아 1 → 내가 2개 신청하면 내 1 + 이민아에게서 1
+const claimGame = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 선점게임', qty: 1 } });
+await call(bulkApi, 'POST', { token: tokens[1], body: { ownerId: 3, mode: 'add', text: '테스트 선점게임 1' } });
+const claimGameId = claimGame.data.game.id;
+const claimNeed = await call(needsApi, 'POST', {
+  token: tokens[1], body: { gameId: claimGameId, qty: 2, useDate: CLAIM_DATE }
+});
+const claimAlloc = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(claimNeed.data.need.id) }, body: { auto: true }
+});
+test('선점 준비 — 내가 2개(내 1 + 이민아 1) 가져감', () => {
+  assertEqual(claimAlloc.status, 200);
+  assertEqual(claimAlloc.data.need.status, 'matched');
+});
+
+const claimGames = await call(gamesApi, 'GET', {
+  token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 선점게임') + '&date=' + CLAIM_DATE
+});
+const claimItem = claimGames.data.games.find(g => g.id === claimGameId);
+test('보유 목록 — 선점한 사람과 수량·원소유자·신청 시각', () => {
+  assertEqual(claimItem.claims.length, 2, JSON.stringify(claimItem.claims));
+  const selfClaim = claimItem.claims.find(c => c.isSelf);
+  const borrowedClaim = claimItem.claims.find(c => !c.isSelf);
+  assertEqual(selfClaim.memberName, '강신미');
+  assertEqual(selfClaim.qty, 1);
+  assertEqual(borrowedClaim.memberName, '강신미');
+  assertEqual(borrowedClaim.ownerName, '이민아');
+  assertEqual(borrowedClaim.qty, 1);
+  assert(STAMP_RE.test(selfClaim.createdAtKst), selfClaim.createdAtKst);
+  assertEqual(claimItem.available[1], 0, '내 가용 0');
+  assertEqual(claimItem.available[3], 0, '이민아 가용 0');
+});
+
+const claimDetail = await call(needApi, 'GET', { token: tokens[1], params: { id: String(claimNeed.data.need.id) } });
+test('신청 상세 — 선점 현황과 신청 시각', () => {
+  assertEqual(claimDetail.status, 200);
+  assertEqual(claimDetail.data.need.claims.length, 2);
+  assert(STAMP_RE.test(claimDetail.data.need.createdAtKst), claimDetail.data.need.createdAtKst);
+});
+const openClaimNeed = await call(needsApi, 'POST', {
+  token: tokens[5], body: { gameId: claimGameId, qty: 1, useDate: CLAIM_DATE }
+});
+const openClaimDetail = await call(needApi, 'GET', { token: tokens[5], params: { id: String(openClaimNeed.data.need.id) } });
+test('받을 사람 후보에 선점한 사람과 원소유자 표시', () => {
+  assertEqual(openClaimNeed.data.shortage, 1, '여유가 없어 부족');
+  const cand = openClaimDetail.data.need.candidates.find(c => c.memberId === 3);
+  assert(cand, '이민아 후보');
+  assertEqual(cand.available, 0);
+  assertEqual(cand.claims.length, 1, '이민아 몫을 누가 가져갔는지');
+  assertEqual(cand.claims[0].memberName, '강신미');
+  assertEqual(cand.claims[0].ownerName, '이민아');
+  assert(STAMP_RE.test(cand.claims[0].createdAtKst), cand.claims[0].createdAtKst);
+});
+
+// 다른 사람이 먼저 가져간 경우 (원소유자와 신청자가 다름)
+const claimGame2 = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 선점게임2', qty: 2 } });
+await call(bulkApi, 'POST', { token: tokens[1], body: { ownerId: 2, mode: 'add', text: '테스트 선점게임2 1' } });
+const claimGame2Id = claimGame2.data.game.id;
+const claimNeed2 = await call(needsApi, 'POST', {
+  token: tokens[2], body: { gameId: claimGame2Id, qty: 2, useDate: CLAIM_DATE2 }
+});
+await call(allocateApi, 'POST', {
+  token: tokens[2], params: { id: String(claimNeed2.data.need.id) }, body: { auto: true }
+});
+const claimGames2 = await call(gamesApi, 'GET', {
+  token: tokens[4], path: '/api/games?q=' + encodeURIComponent('테스트 선점게임2') + '&date=' + CLAIM_DATE2
+});
+const claimItem2 = claimGames2.data.games.find(g => g.id === claimGame2Id);
+test('다른 사람이 먼저 가져간 게임 — 신청자와 원소유자가 함께 표시', () => {
+  const borrowed = claimItem2.claims.find(c => !c.isSelf);
+  assertEqual(borrowed.memberName, '윤정연', '먼저 신청한 사람');
+  assertEqual(borrowed.ownerName, '강신미', '원소유자');
+  assertEqual(borrowed.qty, 1);
+  assert(STAMP_RE.test(borrowed.createdAtKst), borrowed.createdAtKst);
+});
+
+const cancelDate = addDays(TODAY, 240);
+const cancelGame = await call(gamesApi, 'POST', { token: tokens[4], body: { name: '테스트 현황취소', qty: 1 } });
+const boardCancelNeed = await call(needsApi, 'POST', { token: tokens[4], body: { gameId: cancelGame.data.game.id, qty: 1, useDate: cancelDate } });
+await call(needApi, 'DELETE', { token: tokens[4], params: { id: String(boardCancelNeed.data.need.id) } });
+const boardCancelled = await call(needsBoardApi, 'GET', {
+  token: tokens[5], path: '/api/needs/board?from=' + cancelDate + '&to=' + cancelDate
+});
+test('전체 현황 — 취소한 신청은 빠짐', () => {
+  assertEqual(boardCancelled.status, 200);
+  assertEqual(boardCancelled.data.totals.needs, 0);
+});
+
+/* =====================================================================
+   16. 취소한 신청 '다시 신청'
+   ===================================================================== */
+console.log('\n[16] 취소한 신청 다시 신청');
+const REPEAT_DATE = addDays(TODAY, 300);
+const repeatGame = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 재신청게임', qty: 2 } });
+const repeatGameId = repeatGame.data.game.id;
+const repeatNeed = await call(needsApi, 'POST', {
+  token: tokens[1], body: { gameId: repeatGameId, qty: 2, useDate: REPEAT_DATE, memo: '다시 신청 테스트' }
+});
+const repeatNeedId = repeatNeed.data.need.id;
+const cancelledForRepeat = await call(needApi, 'DELETE', { token: tokens[1], params: { id: String(repeatNeedId) } });
+test('다시 신청 준비 — 신청을 취소', () => {
+  assertEqual(cancelledForRepeat.status, 200);
+  assertEqual(repeatNeed.data.need.status, 'matched');
+});
+
+const repeat1 = await call(repeatApi, 'POST', { token: tokens[1], params: { id: String(repeatNeedId) } });
+test('취소한 신청을 같은 게임·수량·날짜·메모로 다시 신청', () => {
+  assertEqual(repeat1.status, 201);
+  assertEqual(repeat1.data.repeatedFrom, repeatNeedId);
+  const n = repeat1.data.need;
+  assert(n.id !== repeatNeedId, '새 신청 번호');
+  assertEqual(n.gameId, repeatGameId);
+  assertEqual(n.qty, 2);
+  assertEqual(n.useDate, REPEAT_DATE);
+  assertEqual(n.memo, '다시 신청 테스트');
+  assertEqual(n.status, 'matched');
+  assertEqual(repeat1.data.selfUsed, 2, '본인 보유분 자동 차감');
+  assertEqual(n.allocations.filter(a => a.isSelf).length, 1);
+  assert(STAMP_RE.test(n.createdAtKst), n.createdAtKst);
+});
+const originalRepeatNeed = await sqlOne('SELECT status FROM needs WHERE id = ?', [repeatNeedId]);
+const repeatCount = await sqlOne('SELECT COUNT(*) AS n FROM needs WHERE game_id = ?', [repeatGameId]);
+test('원래 신청은 취소 상태로 남고 새 신청이 한 건 추가됨', () => {
+  assertEqual(originalRepeatNeed.status, 'cancelled');
+  assertEqual(Number(repeatCount.n), 2);
+});
+
+const repeatAgain = await call(repeatApi, 'POST', { token: tokens[1], params: { id: String(repeat1.data.need.id) } });
+test('취소되지 않은 신청은 다시 신청 불가 (409)', () => {
+  assertEqual(repeatAgain.status, 409);
+  assertEqual(repeatAgain.data.code, 'not_cancelled');
+});
+const repeatOther = await call(repeatApi, 'POST', { token: tokens[2], params: { id: String(repeatNeedId) } });
+test('남의 신청은 다시 신청 불가 (403)', () => assertEqual(repeatOther.status, 403));
+const repeatMissing = await call(repeatApi, 'POST', { token: tokens[1], params: { id: '999999' } });
+test('없는 신청은 404', () => assertEqual(repeatMissing.status, 404));
+
+// 부족한 신청을 다시 신청하면 후보를 함께 돌려줍니다.
+const shortRepeatGame = await call(gamesApi, 'POST', { token: tokens[3], body: { name: '테스트 재신청부족', qty: 1 } });
+const shortFirst = await call(needsApi, 'POST', {
+  token: tokens[3], body: { gameId: shortRepeatGame.data.game.id, qty: 3, useDate: REPEAT_DATE }
+});
+await call(needApi, 'DELETE', { token: tokens[3], params: { id: String(shortFirst.data.need.id) } });
+const shortRepeat = await call(repeatApi, 'POST', { token: tokens[3], params: { id: String(shortFirst.data.need.id) } });
+test('부족한 신청을 다시 신청하면 후보까지 반환', () => {
+  assertEqual(shortRepeat.status, 201);
+  assertEqual(shortRepeat.data.need.status, 'open');
+  assertEqual(shortRepeat.data.selfUsed, 1, '본인 보유 1개 먼저 차감');
+  assertEqual(shortRepeat.data.shortage, 2);
+  assert(shortRepeat.data.candidates.length >= 1, '받을 사람 후보');
+});
+
+/* =====================================================================
+   17. 부족 사유 · 수량 이동 내역
+   ===================================================================== */
+console.log('\n[17] 부족 사유 · 수량 이동 내역');
+const REASON_DATE = addDays(TODAY, 320);
+
+const reasonGame = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 부족사유', qty: 2 } });
+await call(bulkApi, 'POST', { token: tokens[1], body: { ownerId: 2, mode: 'add', text: '테스트 부족사유 2' } });
+const reasonGameId = reasonGame.data.game.id;
+const reasonNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: reasonGameId, qty: 3, useDate: REASON_DATE } });
+await call(allocateApi, 'POST', { token: tokens[1], params: { id: String(reasonNeed.data.need.id) }, body: { auto: true } });
+const reasonDetail = await call(movesApi, 'GET', {
+  token: tokens[3], params: { id: String(reasonGameId) }, path: '/api/games/' + reasonGameId + '/moves?date=' + REASON_DATE + '&qty=4'
+});
+test('부족 사유 — 선점된 수량 때문에 부족(보유는 충분)', () => {
+  assertEqual(reasonDetail.status, 200);
+  assertEqual(reasonDetail.data.totals.holding, 4, '전체 보유 4개');
+  assertEqual(reasonDetail.data.totals.busy, 3, '3개 선점');
+  assertEqual(reasonDetail.data.totals.available, 1);
+  assertEqual(reasonDetail.data.mine.holding, 0);
+  assertEqual(reasonDetail.data.shortage, 3);
+  assertDeep(reasonDetail.data.reasons, ['claimed']);
+  assertEqual(reasonDetail.data.owners.length >= 5, true);
+  const owner1 = reasonDetail.data.owners.find(o => o.memberId === 1);
+  assertEqual(owner1.holding, 2);
+  assertEqual(owner1.busy, 2);
+  assertEqual(owner1.available, 0);
+  const claimed = reasonDetail.data.claims.filter(c => !c.isSelf);
+  assert(claimed.length >= 1, '선점 내역');
+  assertEqual(claimed[0].ownerName, '윤정연');
+  assert(claimed[0].createdAtKst && STAMP_RE.test(claimed[0].createdAtKst), claimed[0].createdAtKst);
+  assertEqual(claimed[0].state, 'reserved');
+});
+const reasonBoth = await call(movesApi, 'GET', {
+  token: tokens[3], params: { id: String(reasonGameId) }, path: '/api/games/' + reasonGameId + '/moves?date=' + REASON_DATE + '&qty=6'
+});
+test('부족 사유 — 선점 + 원래 수량 부족을 함께 알려줌', () => {
+  assertEqual(reasonBoth.data.totals.holding, 4);
+  assertDeep(reasonBoth.data.reasons, ['claimed', 'holding']);
+  assertEqual(reasonBoth.data.shortage, 5, '6개 중 다른 분 여유 1개');
+});
+
+const holdOnlyGame = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 부족사유2', qty: 1 } });
+const holdOnlyDetail = await call(movesApi, 'GET', {
+  token: tokens[3], params: { id: String(holdOnlyGame.data.game.id) },
+  path: '/api/games/' + holdOnlyGame.data.game.id + '/moves?date=' + REASON_DATE + '&qty=3'
+});
+test('부족 사유 — 원래 보유 수량이 적어 부족', () => {
+  assertEqual(holdOnlyDetail.data.totals.holding, 1);
+  assertEqual(holdOnlyDetail.data.totals.busy, 0);
+  assertEqual(holdOnlyDetail.data.claims.length, 0);
+  assertDeep(holdOnlyDetail.data.reasons, ['holding']);
+  assertEqual(holdOnlyDetail.data.shortage, 2);
+});
+
+const reasonMine = await call(movesApi, 'GET', {
+  token: tokens[1], params: { id: String(reasonGameId) },
+  path: '/api/games/' + reasonGameId + '/moves?date=' + addDays(REASON_DATE, 1) + '&qty=3'
+});
+test('내 기준 — 내 보유 2개 사용, 나머지는 다른 분 여유로 채움', () => {
+  assertEqual(reasonMine.data.mine.holding, 2);
+  assertEqual(reasonMine.data.mine.selfUsed, 2);
+  assertEqual(reasonMine.data.othersAvailable, 1, '윤정연 2개 중 1개는 앞선 대여로 나가 있음');
+  assertEqual(reasonMine.data.shortage, 0);
+  assertDeep(reasonMine.data.reasons, []);
+});
+
+const ownerShort = await call(movesApi, 'GET', {
+  token: tokens[1], params: { id: String(claimGameId) },
+  path: '/api/games/' + claimGameId + '/moves?date=' + CLAIM_DATE + '&qty=2&ownerId=3'
+});
+test('고른 소유자 기준 부족 — 그분 몫이 이미 나가 있음', () => {
+  assertEqual(ownerShort.status, 200);
+  assert(ownerShort.data.owner, '고른 소유자 정보');
+  assertEqual(ownerShort.data.owner.memberId, 3);
+  assertEqual(ownerShort.data.owner.available, 0);
+  assertEqual(ownerShort.data.ownerShortage, 2);
+  assert(ownerShort.data.reasons.includes('claimed'));
+  assert(ownerShort.data.reasons.includes('owner'));
+});
+
+const moveMissing = await call(movesApi, 'GET', { token: tokens[1], params: { id: '999999' }, path: '/api/games/999999/moves' });
+test('없는 게임의 이동 내역은 404', () => assertEqual(moveMissing.status, 404));
+
+/* =====================================================================
+   18. 이번 주 모임 — 반납 완료 · 돌려받았음
+   ===================================================================== */
+console.log('\n[18] 이번 주 모임 반납 처리');
+const WEEK_MONDAY = mondayOf(TODAY);
+const WEEK_SUNDAY = addDays(WEEK_MONDAY, 6);
+
+const weekGame = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 주간반납', qty: 1 } });
+const weekNeed = await call(needsApi, 'POST', { token: tokens[2], body: { gameId: weekGame.data.game.id, qty: 1, useDate: TODAY } });
+const weekNeedAlloc = await call(allocateApi, 'POST', {
+  token: tokens[2], params: { id: String(weekNeed.data.need.id) },
+  body: { picks: [{ memberId: 1, qty: 1 }], dueDate: WEEK_SUNDAY }
+});
+const weekAllocId = weekNeedAlloc.data.need.allocations.find(a => a.providerId === 1 && !a.isSelf).id;
+test('이번 주 안에 반납할 대여 준비 (윤정연 ← 강신미)', () => {
+  assertEqual(weekNeedAlloc.status, 200);
+  assert(weekAllocId > 0, '배정 번호');
+});
+
+const weekGiveView = await call(weekApi, 'GET', { token: tokens[2], path: '/api/week?date=' + TODAY });
+const giveItems = weekGiveView.data.returnToGive.flatMap(g => g.items);
+const giveItem = giveItems.find(i => i.allocationId === weekAllocId);
+test('내가 반납할 게임 — 배정 번호와 반납 예정일', () => {
+  assert(giveItem, '반납 목록에 있어야 함');
+  assertEqual(giveItem.gameName, '테스트 주간반납');
+  assertEqual(giveItem.dueDate, WEEK_SUNDAY);
+  assertEqual(giveItem.allocationId, weekAllocId, '반납 완료 버튼이 쓸 배정 번호');
+});
+const weekGetView = await call(weekApi, 'GET', { token: tokens[1], path: '/api/week?date=' + TODAY });
+const getItem = weekGetView.data.returnToGet.flatMap(g => g.items).find(i => i.allocationId === weekAllocId);
+test('돌려받을 게임 — 소유자 화면에도 같은 배정 번호', () => {
+  assert(getItem, '돌려받을 목록에 있어야 함');
+  assertEqual(getItem.allocationId, weekAllocId);
+  assertEqual(getItem.targetName, '윤정연');
+});
+
+const weekReturned = await call(allocationApi, 'PATCH', {
+  token: tokens[2], params: { id: String(weekAllocId) },
+  body: { action: 'return', memo: '이상 없음' }
+});
+test('반납 완료 — 상태 returned, 반납일 기록', () => {
+  assertEqual(weekReturned.status, 200);
+  assertEqual(weekReturned.data.allocation.state, 'returned');
+  assertEqual(weekReturned.data.allocation.returned_at, TODAY);
+});
+const weekGiveAfter = await call(weekApi, 'GET', { token: tokens[2], path: '/api/week?date=' + TODAY });
+const weekGetAfter = await call(weekApi, 'GET', { token: tokens[1], path: '/api/week?date=' + TODAY });
+test('반납 뒤 주간 목록에서 빠짐 (양쪽 화면)', () => {
+  const stillGive = weekGiveAfter.data.returnToGive.flatMap(g => g.items).some(i => i.allocationId === weekAllocId);
+  const stillGet = weekGetAfter.data.returnToGet.flatMap(g => g.items).some(i => i.allocationId === weekAllocId);
+  assertEqual(stillGive, false);
+  assertEqual(stillGet, false);
+});
+const weekGameAfter = await call(gamesApi, 'GET', {
+  token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 주간반납') + '&date=' + WEEK_SUNDAY
+});
+test('반납 즉시 가용 수량 복구', () => {
+  const g = weekGameAfter.data.games.find(x => x.id === weekGame.data.game.id);
+  assertEqual(g.available[1], 1);
+});
+
+test('주간 API — 주 시작(월요일)·끝(일요일)을 함께 반환(시점 배지용)', () => {
+  assertEqual(weekGiveAfter.data.weekStart, WEEK_MONDAY);
+  assertEqual(weekGiveAfter.data.weekEnd, WEEK_SUNDAY);
+});
+
+/* =====================================================================
+   19. 화면 파일 — 제작자 푸터
+   ===================================================================== */
+console.log('\n[19] 화면 파일 · 제작자 푸터');
+const indexHtml = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+const creditLine = 'Produced by 정헌수 (Tony Jesus Jung) in 2026 · 7underbar@gmail.com';
+const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+test('탭 순서 — 필요 신청 · 매칭이 첫 탭', () => {
+  const tabbar = indexHtml.slice(indexHtml.indexOf('id="tabbar"'), indexHtml.indexOf('</nav>'));
+  const tabs = [...tabbar.matchAll(/data-tab="([a-z]+)"/g)].map(m => m[1]);
+  assertDeep(tabs, ['needs', 'week', 'rentals', 'history', 'holds', 'settings']);
+  assert(appJs.includes("tab: 'needs'"), '기본 탭은 필요 신청 · 매칭');
+  assert(appJs.includes("replace('#', '') || 'needs'"), '첫 화면 기본값');
+});
+test('보유 게임 화면 제목 — 전체 보유 게임 현황 (추가 가능)', () => {
+  assert(appJs.includes("'전체 보유 게임 현황 (추가 가능)'"), '화면 제목');
+  assert(indexHtml.includes('전체 보유 현황'), '상단 탭 이름');
+});
+test('입장 화면 기본 코드 안내 문구는 없음', () => {
+  assert(!indexHtml.includes('처음에는'), '기본 코드 안내 제거');
+  assert(!indexHtml.includes('입장 후 설정에서 바꿀 수 있어요'), '안내 문구 제거');
+});
+test('입장·본인 선택·본 화면 모두에 제작자 푸터', () => {
+  const count = indexHtml.split(creditLine).length - 1;
+  assertEqual(count, 3, '푸터 문구 3곳');
+  assert(indexHtml.includes('class="credit"'), '입장/멤버 화면 푸터');
+  assert(indexHtml.includes('class="credit app-credit"'), '본 화면 고정 푸터');
 });
 
 /* ---------------- 결과 ---------------- */

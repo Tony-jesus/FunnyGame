@@ -132,7 +132,7 @@ a { color: var(--blue); text-decoration: none; }
 .tab:hover { background: #f1f3f4; color: var(--ink); }
 .lbl-short { display: none; }
 .tab.active { background: var(--bg-blue); color: var(--blue); }
-.topbar-right { position: relative; flex: 0 0 auto; }
+.topbar-right { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
 .me-button { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px 0 6px; border: 1px solid var(--line); border-radius: var(--r-pill); background: #fff; cursor: pointer; }
 .me-button:hover { background: #f8f9fa; }
 .me-name { font-weight: 500; font-size: 13.5px; }
@@ -174,7 +174,7 @@ a { color: var(--blue); text-decoration: none; }
 .card { background: #fff; border: 1px solid var(--line); border-radius: var(--r-card); padding: 18px; }
 .card + .card { margin-top: 16px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.card-head h3 { margin: 0; font-size: 15.5px; font-weight: 500; }
+.card-head h3 { margin: 0; font-size: 15.5px; font-weight: 500; flex: 0 0 auto; }
 .muted { color: var(--muted); }
 .small { font-size: 12.5px; }
 .tiny { font-size: 11.5px; }
@@ -422,3 +422,150 @@ textarea.input { height: auto; min-height: 72px; padding: 10px 12px; resize: ver
 .witem .dir { font-size: 11.5px; }
 .alloc-row .dir { font-size: 12px; }
 .alloc-row .who { color: var(--ink); }
+
+/* ---------- 전체 멤버 신청·매칭 현황 ---------- */
+.view-switch { margin-bottom: 14px; }
+.view-switch .chip { height: 34px; }
+.board-card { padding: 18px; }
+.board-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.chip-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.chip-row + .chip-row { margin-top: 8px; }
+.chip-row .chip { gap: 6px; }
+.board-dates { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.board-dates .input { width: 152px; height: 36px; }
+.member-chips { margin-top: 12px; }
+.member-chips .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+.board-totals {
+  display: flex; gap: 18px; flex-wrap: wrap; align-items: baseline;
+  margin: 12px 0 4px; padding: 10px 14px; background: var(--bg); border-radius: 12px;
+  font-size: 12.5px; color: var(--muted);
+}
+.board-totals b { font-size: 17px; color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+.board-totals .warn { color: #b06000; font-weight: 500; }
+.board-totals .ok { color: #137333; }
+.board-groups { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+.board-member { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; background: #fff; }
+.board-member.empty-member { padding: 10px 14px; background: #fafbfc; }
+.bm-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bm-head b { font-weight: 500; font-size: 14px; }
+.bm-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.bm-need {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 8px 10px; background: var(--bg); border-radius: 10px; font-size: 12.5px;
+}
+.bm-need .bn-title { font-weight: 500; color: var(--ink); }
+.bm-need .bn-date { color: var(--muted); font-size: 11.5px; margin-left: auto; }
+.bm-need .bn-alloc { width: 100%; color: var(--ink-2); font-size: 12px; }
+.bm-need .bn-alloc b { color: var(--blue); font-weight: 500; }
+@media (max-width: 1000px) {
+  .board-groups { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .board-toolbar { flex-direction: column; align-items: stretch; }
+  .board-dates { width: 100%; }
+  .board-dates .input { width: calc(50% - 28px); }
+  .board-totals { gap: 12px; }
+}
+
+/* ---------- 선점(먼저 가져간 사람) · 신청 시각 ---------- */
+.claim-line { display: block; color: #5f6368; font-size: 11.5px; margin-top: 3px; line-height: 1.45; }
+.claim-line::before { content: '🔒 '; font-size: 10px; }
+td.name .claim-line { font-weight: 400; }
+.claim-box {
+  background: #fef7e0; color: #7a4f00; border: 1px solid #f6df9c;
+  border-radius: 10px; padding: 9px 12px; font-size: 12.5px; margin: 0 0 12px; line-height: 1.5;
+}
+.claim-box b { font-weight: 600; }
+.cand .info .claim-line { margin-top: 2px; }
+
+/* ---------- 부족 강조 · 카드 상태 색 ---------- */
+.short-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 28px; padding: 0 12px; border-radius: 14px;
+  border: 1px solid #f0b4ad; background: #fce8e6; color: #c5221f;
+  font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  transition: background .15s, box-shadow .15s;
+}
+.short-btn:hover { background: #f9d7d3; box-shadow: 0 1px 4px rgba(197,34,31,.25); }
+.need-card .top .short-btn { height: 30px; font-size: 12.5px; }
+.short-banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: #fce8e6; color: #a50e0e; border: 1px solid #f6c7c3;
+  border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px;
+}
+.short-banner b { color: #c5221f; }
+.short-banner .short-btn { background: #fff; }
+
+.need-card.matched { background: #f0faf3; border-color: #34a853; }
+.need-card.open { background: #fff; border-color: var(--line); }
+.need-card.cancelled { background: #fafbfc; }
+.bm-need.open { background: #fff; border: 1px solid var(--line); }
+.bm-need.matched { background: #f0faf3; border: 1px solid #a8dab5; }
+.board-member.matched { background: #f7fcf9; border-color: #a8dab5; }
+.sum-row .short-btn { height: 26px; }
+
+.warn-text { color: #c5221f !important; }
+.reason-list { display: flex; flex-direction: column; gap: 8px; }
+.reason {
+  background: #fce8e6; border: 1px solid #f6c7c3; border-radius: 12px; padding: 10px 14px;
+  display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: #7a1c16;
+}
+.reason b { color: #c5221f; font-weight: 600; }
+.reason span { color: #a50e0e; font-size: 12.5px; }
+.reason.ok { background: #e6f4ea; border-color: #a8dab5; color: #137333; }
+.owner-table th, .owner-table td { text-align: left; }
+.owner-table .who { display: inline-flex; align-items: center; gap: 6px; }
+.owner-table .qty.warn { color: #c5221f; font-weight: 600; }
+.move-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
+.move-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 9px 12px; border: 1px solid var(--line-soft); border-radius: 10px; font-size: 12.5px;
+}
+.move-row .when { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 82px; }
+.move-row b { font-weight: 500; }
+.move-row .qty { margin-left: auto; font-weight: 600; }
+
+/* ---------- 이번 주 / 지난주 시점 배지 ---------- */
+.week-stamp { height: 20px; padding: 0 8px; font-size: 11px; letter-spacing: -.2px; }
+.week-card .head .week-stamp { margin-right: 2px; }
+@media (max-width: 760px) {
+  .week-card .head { flex-wrap: wrap; }
+}
+
+/* ---------- Produced by ---------- */
+.credit {
+  margin: 26px auto 0;
+  text-align: center;
+  color: #bdc1c6;
+  font-size: 11.5px;
+  letter-spacing: .1px;
+  line-height: 1.6;
+}
+.app-credit {
+  position: fixed; left: 0; right: 0; bottom: 8px; z-index: 40;
+  margin: 0; padding: 4px 8px;
+  font-size: 11px; color: #bdc1c6;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(255,255,255,.92), rgba(255,255,255,0));
+}
+@media (max-width: 760px) {
+  .app-credit { bottom: 2px; font-size: 10px; }
+  .credit { margin-top: 20px; }
+}
+
+/* ---------- 사용 이력 주별 상세 ---------- */
+.week-detail {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  margin-top: 8px; padding-left: 40px;
+  max-height: 168px; overflow: auto;
+}
+.hchip {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: #fff; border: 1px solid var(--line-soft); border-radius: 8px;
+  padding: 4px 8px; font-size: 11.5px; color: var(--ink-2);
+}
+.hchip b { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.hchip .own { color: var(--blue); }
+@media (max-width: 760px) {
+  .week-detail { padding-left: 0; max-height: 220px; }
+}

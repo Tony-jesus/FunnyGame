@@ -2,7 +2,7 @@
  * GET  /api/games — 보유 보드게임 목록 (검색·분류 필터·5명 수량·실시간 가용 수량)
  * POST /api/games — 새 게임(또는 기타 물품) 추가 + 내 보유 수량 설정
  */
-import { openDb, listMembers, busyMap, availableQty } from '../_lib/db.js';
+import { openDb, listMembers, busyMap, claimsMap, availableQty } from '../_lib/db.js';
 import { notesForGames } from '../_lib/notes.js';
 import { requireMember } from '../_lib/session.js';
 import { json, fail, readJson, cleanText, todayKst, isValidDate, clampInt } from '../_lib/http.js';
@@ -72,6 +72,7 @@ export async function onRequestGet(context) {
     }
   }
   const busy = await busyMap(db, date, ids);
+  const claims = await claimsMap(db, date, ids);
   const noteMap = await notesForGames(db, ids);
   const members = await listMembers(db);
 
@@ -96,6 +97,7 @@ export async function onRequestGet(context) {
       available: availableBy,
       totalQty,
       myAvailable: availableBy[auth.session.memberId] || 0,
+      claims: claims.get(g.id) || [],
       notes: (noteMap.get(g.id) || []).map(n => ({
         id: n.id, memberId: n.memberId, memberName: n.memberName, color: n.memberColor,
         note: n.note, updatedAt: n.updatedAt

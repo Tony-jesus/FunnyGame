@@ -11,9 +11,11 @@ const state = {
   members: [],
   stats: null,
   categories: [],
-  tab: 'holds',
+  tab: 'needs',
   games: { items: [], total: 0, offset: 0, limit: 40, q: '', category: '전체', kind: 'all', mine: false, date: '' },
   needs: [],
+  needsView: 'mine',
+  board: { from: '', to: '', range: 'all', status: 'all', memberId: 0, data: null },
   week: null,
   weekDate: todayISO(),
   rentals: [],
@@ -23,7 +25,7 @@ const state = {
   needGame: null,
   pending: null,
   searchTimer: null,
-  comboResults: []
+  comboResults: [],
 };
 
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
@@ -67,6 +69,18 @@ function avatar(id, cls) {
 function badge(stateName, label) {
   const map = { open: '부족', matched: '채움', reserved: '대여 요청', active: '대여 중', returned: '반납 완료', cancelled: '취소', overdue: '기한 지남', self: '내 보유분', sheet: '시트', rental: '대여' };
   return '<span class="badge ' + stateName + '">' + esc(label || map[stateName] || stateName) + '</span>';
+}
+function claimText(claims) {
+  return (claims || []).map(c =>
+    esc(c.memberName) + ' ' + c.qty + '개(' + (c.isSelf ? '본인' : esc(c.ownerName) + ' 소유') +
+    (c.createdAtKst ? ' · ' + esc(c.createdAtKst) : '') + ')'
+  ).join(' · ');
+}
+function shortButton(opts) {
+  const o = opts || {};
+  return '<button class="short-btn" data-action="shortage" data-game="' + (o.gameId || '') + '" data-name="' + esc(o.gameName || '') +
+    '" data-qty="' + (o.qty || 1) + '" data-date="' + esc(o.useDate || '') + '" data-short="' + (o.shortage || 0) + '" data-owner="' + (o.ownerId || '') + '">' +
+    '⚠️ 부족 ' + (o.shortage || 0) + '개 · 사유 보기</button>';
 }
 function toast(message, kind) {
   const el = $('#toast');
@@ -174,7 +188,7 @@ function logout(silent) {
 
 /* ---------------- 탭 ---------------- */
 const TAB_TITLES = {
-  holds: ['보유 게임', '멤버들의 보유 수량과 실시간 가용 수량을 한눈에 봅니다.'],
+  holds: ['전체 보유 게임 현황 (추가 가능)', '멤버별 보유 수량과 실시간 가용 수량을 한눈에 보고, 새 게임·수량도 바로 추가합니다.'],
   needs: ['필요 신청 · 매칭', '필요한 게임과 수량을 올리면 내 보유분부터 차감하고, 부족한 만큼 다른 사람에게 받습니다.'],
   week: ['이번 주 모임', '이번 주에 주고받을 게임과 반납할 게임을 모아 봅니다.'],
   rentals: ['대여 관리', '받은 게임·빌려준 게임의 상태를 바꾸고 기간을 연장합니다.'],
@@ -194,7 +208,7 @@ function setTab(tab) {
 function loadTabData(tab) {
   if (!state.me) return;
   if (tab === 'holds' && !state.games.items.length) loadGames();
-  if (tab === 'needs') loadNeeds();
+  if (tab === 'needs') { if (state.needsView === 'all') loadBoard(); else loadNeeds(); }
   if (tab === 'week') loadWeek(state.weekDate);
   if (tab === 'rentals') loadRentals();
   if (tab === 'history') loadHistory(state.history.year, state.history.month);
@@ -298,7 +312,9 @@ function gamesRows() {
       ? '<button class="note-chip" data-action="open-notes" data-id="' + item.id + '" data-name="' + esc(item.name) + '" title="특이사항 보기">⚠ ' + esc(notes[0].note.slice(0, 20)) + (notes[0].note.length > 20 ? '…' : '') + ' <span>' + esc(notes[0].memberName) + (notes.length > 1 ? ' +' + (notes.length - 1) : '') + '</span></button>'
       : '';
     return '<tr>' +
-      '<td class="name">' + esc(item.name) + noteHtml + '<span class="cat">' + esc(cat) + '</span></td>' +
+      '<td class="name">' + esc(item.name) + noteHtml +
+        ((item.claims || []).length ? '<span class="claim-line">선점: ' + claimText(item.claims) + '</span>' : '') +
+        '<span class="cat">' + esc(cat) + '</span></td>' +
       cells +
       '<td><span class="qty">' + item.totalQty + '</span></td>' +
       '<td><button class="btn xs tonal" data-action="need-game" data-id="' + item.id + '" data-name="' + esc(item.name) + '">신청</button></td>' +
@@ -365,6 +381,83 @@ async function loadGames(extra) {
   }
 }
 
+/* =====================================================================
+   부족 사유 · 수량 이동 내역
+   ===================================================================== */
+async function openShortageModal(opts) {
+  const o = opts || {};
+  const gameId = Number(o.gameId);
+  const qty = Number(o.qty) || 1;
+  const useDate = o.useDate || todayISO();
+  if (!gameId) return;
+  openModal(
+    '<div class="modal-head"><h2>⚠️ 부족 사유</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<div class="modal-body" id="shortageBody"><div class="empty" style="padding:24px">불러오는 중…</div></div>',
+    { wide: true }
+  );
+  try {
+    let url = 'games/' + gameId + '/moves?date=' + encodeURIComponent(useDate) + '&qty=' + qty;
+    if (o.ownerId) url += '&ownerId=' + encodeURIComponent(o.ownerId);
+    const data = await api(url);
+    const body = $('#shortageBody');
+    if (body) body.innerHTML = shortageBodyHtml(data);
+  } catch (err) {
+    const body = $('#shortageBody');
+    if (body) body.innerHTML = '<div class="summary-line" style="background:#fce8e6;color:#c5221f">' + esc(err.message) + '</div>';
+  }
+}
+
+function shortageBodyHtml(d) {
+  const t = d.totals;
+  const reasons = [];
+  if ((d.reasons || []).includes('claimed')) {
+    reasons.push('<div class="reason"><b>먼저 신청한 분이 있어 부족합니다</b>' +
+      '<span>총 보유 ' + t.holding + '개 중 ' + t.busy + '개가 이 날짜에 이미 나가 있습니다.</span></div>');
+  }
+  if ((d.reasons || []).includes('holding')) {
+    reasons.push('<div class="reason"><b>원래 전체 보유 수량(' + t.holding + '개)이 요청 수량(' + d.qty + '개)보다 적어 부족합니다</b>' +
+      '<span>빌려줄 수 있는 여유 자체가 모자랍니다.</span></div>');
+  }
+  if (d.owner && d.ownerShortage > 0) {
+    reasons.push('<div class="reason"><b>' + esc(d.owner.name) + ' 님에게서 받기로 한 ' + d.needQty + '개 중 여유가 ' + d.owner.available + '개뿐입니다</b>' +
+      '<span>' + (d.owner.available <= 0 ? '이 날짜에는 그분 몫이 이미 모두 나가 있습니다.' : '남은 ' + d.owner.available + '개까지만 받을 수 있습니다.') + '</span></div>');
+  }
+  if (!reasons.length) reasons.push('<div class="reason ok">지금은 부족하지 않습니다.</div>');
+
+  const owners = d.owners.map(o =>
+    '<tr>' +
+      '<td><span class="who">' + avatar(o.memberId) + esc(o.name) + (o.memberId === d.mine.memberId ? ' <span class="badge info">나</span>' : '') + '</span></td>' +
+      '<td><span class="qty">' + o.holding + '</span>개</td>' +
+      '<td>' + (o.busy ? '<span class="qty warn">−' + o.busy + '</span>개' : '<span class="muted">-</span>') + '</td>' +
+      '<td><b>' + o.available + '</b>개</td>' +
+    '</tr>'
+  ).join('');
+
+  const moves = (d.claims || []).length
+    ? d.claims.map(c =>
+      '<div class="move-row">' +
+        '<span class="when">' + esc(c.createdAtKst) + '</span>' +
+        avatar(c.memberId) + '<b>' + esc(c.memberName) + '</b>' +
+        '<span class="muted">→</span>' +
+        (c.isSelf ? '<span class="badge self">본인 보유</span>' : '<span>' + esc(c.ownerName) + ' 님 소유</span>') +
+        '<span class="qty">' + c.qty + '개</span>' +
+        (c.state === 'active' ? badge('active', '대여 중') : badge('reserved', '받기로 함')) +
+      '</div>').join('')
+    : '<div class="empty" style="padding:16px">이 날짜에는 아직 아무도 가져가지 않았습니다.</div>';
+
+  const shownShortage = (d.owner && d.ownerShortage > 0) ? d.ownerShortage : d.shortage;
+  const ownerNote = (d.owner && d.ownerShortage > 0) ? ' (' + esc(d.owner.name) + ' 님 기준)' : '';
+  return '<div class="summary-line">' +
+      '<b>' + esc(d.game.name) + '</b> · ' + fmtDate(d.date) + ' 기준 — 요청 <b>' + d.qty + '개</b> · 내 보유 <b>' + d.mine.selfUsed + '개</b> 사용' +
+      ' · 다른 분 여유 <b>' + d.othersAvailable + '개</b> → <b class="warn-text">부족 ' + shownShortage + '개' + ownerNote + '</b>' +
+    '</div>' +
+    '<div class="reason-list">' + reasons.join('') + '</div>' +
+    '<p class="section-title" style="margin:14px 0 8px">소유자별 보유 수량</p>' +
+    '<div class="table-wrap" style="border-radius:12px"><table class="history-table owner-table"><thead><tr><th>소유자</th><th>보유</th><th>이 날짜에 나감</th><th>남음</th></tr></thead><tbody>' + owners + '</tbody></table></div>' +
+    '<p class="section-title" style="margin:16px 0 8px">수량 이동 내역 (신청 시각 순)</p>' +
+    '<div class="move-list">' + moves + '</div>';
+}
+
 /* ---------------- 게임 추가 / 수량 수정 ---------------- */
 function openAddGame() {
   const cats = state.categories.filter(c => c.name && c.name !== '미분류').map(c => '<option value="' + esc(c.name) + '">' + esc(c.name) + '</option>').join('');
@@ -403,8 +496,19 @@ function openEditHold(gameId) {
    필요 신청 · 매칭
    ===================================================================== */
 function renderNeeds(main) {
+  const view = state.needsView === 'all' ? 'all' : 'mine';
   main.innerHTML = pageHead('needs') +
-    '<div class="grid-2">' +
+    '<div class="chips view-switch">' +
+      '<button class="chip ' + (view === 'mine' ? 'active' : '') + '" data-action="needs-view" data-view="mine">내 신청</button>' +
+      '<button class="chip ' + (view === 'all' ? 'active' : '') + '" data-action="needs-view" data-view="all">👥 전체 멤버 현황</button>' +
+    '</div>' +
+    (view === 'all' ? needsBoardHtml() : needsMineHtml());
+  if (view === 'all') bindBoardInputs();
+  else bindNeedForm();
+}
+
+function needsMineHtml() {
+  return '<div class="grid-2">' +
       '<div class="card">' +
         '<div class="card-head"><h3>새 필요 신청</h3><span class="small muted">내 보유분 → 다른 사람 순서로 채웁니다</span></div>' +
         '<form id="needForm">' +
@@ -421,29 +525,205 @@ function renderNeeds(main) {
         '</form>' +
       '</div>' +
       '<div class="card">' +
-        '<div class="card-head"><h3>내 신청 현황</h3><button class="btn small text" data-action="refresh-needs">새로고침</button></div>' +
+        '<div class="card-head"><h3>내 신청 현황</h3><span class="acts">' +
+          '<button class="btn small text" data-action="refresh-needs">새로고침</button>' +
+          '<button class="btn small tonal" data-action="needs-view" data-view="all">👥 전체 멤버 현황</button>' +
+        '</span></div>' +
         '<div id="needList" class="need-list">' + needListHtml() + '</div>' +
       '</div>' +
     '</div>';
-  bindNeedForm();
+}
+
+/* =====================================================================
+   전체 멤버 신청 · 매칭 현황 (서브탭)
+   ===================================================================== */
+function needsBoardHtml() {
+  return '<div class="card board-card">' +
+    '<div class="board-toolbar">' +
+      '<div class="chip-row" id="boardRangeChips">' + boardRangeChips() + '</div>' +
+      '<div class="board-dates">' +
+        '<input class="input" id="boardFrom" type="date" value="' + esc(state.board.from) + '" aria-label="시작 날짜">' +
+        '<span class="muted small">~</span>' +
+        '<input class="input" id="boardTo" type="date" value="' + esc(state.board.to) + '" aria-label="끝 날짜">' +
+        '<button class="btn small text" data-action="board-refresh">새로고침</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="chip-row" id="boardStatusChips">' + boardStatusChips() + '</div>' +
+    '<div class="chip-row member-chips" id="boardMemberChips">' + boardMemberChips() + '</div>' +
+    '<div class="board-totals" id="boardTotals">' + boardTotalsHtml() + '</div>' +
+    '<div class="board-groups" id="boardGroups">' + boardGroupsHtml() + '</div>' +
+  '</div>';
+}
+
+function boardRangeChips() {
+  const options = [['all', '전체 기간'], ['this', '이번 주'], ['next', '다음 주'], ['custom', '직접 선택']];
+  return options.map(([value, label]) =>
+    '<button class="chip ' + (state.board.range === value ? 'active' : '') + '" data-action="board-range" data-range="' + value + '">' + label + '</button>'
+  ).join('');
+}
+
+function boardStatusChips() {
+  const options = [['all', '전체 상태'], ['open', '부족'], ['matched', '채움']];
+  return options.map(([value, label]) =>
+    '<button class="chip ' + (state.board.status === value ? 'active' : '') + '" data-action="board-status" data-status="' + value + '">' + label + '</button>'
+  ).join('');
+}
+
+function boardMemberChips() {
+  const d = state.board.data;
+  if (!d) return '';
+  let html = '<button class="chip ' + (!state.board.memberId ? 'active' : '') + '" data-action="board-member" data-id="0">' +
+    '전체 <span class="count">' + d.totals.needs + '건</span></button>';
+  for (const m of d.members) {
+    if (!m.active && !m.counts.needs) continue;
+    html += '<button class="chip ' + (state.board.memberId === m.memberId ? 'active' : '') + '" data-action="board-member" data-id="' + m.memberId + '">' +
+      '<i class="dot" style="background:' + esc(m.color || '#1a73e8') + '"></i>' + esc(m.name) +
+      '<span class="count">' + m.counts.needs + '건' + (m.counts.open ? ' · 부족 ' + m.shortage : '') + '</span></button>';
+  }
+  return html;
+}
+
+function boardTotalsHtml() {
+  const d = state.board.data;
+  if (!d) return '';
+  const t = d.totals;
+  const firstOpen = d.members.flatMap(m => m.needs).find(n => n.status === 'open');
+  return '<span>신청 <b>' + t.needs + '</b>건</span>' +
+    '<span>요청 <b>' + t.qty + '</b>개</span>' +
+    '<span>내 보유 <b>' + t.selfQty + '</b>개</span>' +
+    '<span>빌림 <b>' + t.borrowedQty + '</b>개</span>' +
+    '<span class="' + (t.shortage ? 'warn' : 'ok') + '">' + (t.shortage ? '부족 ' + t.shortage + '개' : '부족 없음') + '</span>' +
+    (firstOpen ? shortButton({ gameId: firstOpen.gameId, gameName: firstOpen.gameName, qty: firstOpen.qty, useDate: firstOpen.useDate, shortage: firstOpen.remaining }) : '');
+}
+
+function boardNeedRow(n) {
+  const status = n.status === 'open' ? shortButton({ gameId: n.gameId, gameName: n.gameName, qty: n.qty, useDate: n.useDate, shortage: n.remaining })
+    : (n.status === 'matched' ? badge('matched', '채움') : badge(n.status));
+  const parts = [];
+  if (n.selfQty) parts.push('내 보유 <b>' + n.selfQty + '</b>개');
+  for (const a of (n.allocations || []).filter(x => !x.isSelf)) {
+    parts.push('<b>' + esc(a.providerName) + '</b> 님에게서 ' + a.qty + '개');
+  }
+  if (!parts.length) parts.push('<span class="muted">아직 받을 사람 없음</span>');
+  const borrowedDue = (n.allocations || []).find(a => !a.isSelf);
+  return '<div class="bm-need ' + (n.status === 'matched' ? 'matched' : 'open') + '">' +
+    '<span class="bn-title">' + esc(n.gameName) + '</span>' +
+    '<span class="badge info">' + n.qty + '개</span>' + status +
+    '<span class="bn-date">' + fmtDate(n.useDate) + (borrowedDue && borrowedDue.dueDate ? ' · 반납 ' + fmtShort(borrowedDue.dueDate) : '') +
+      (n.createdAtKst ? ' · 신청 ' + esc(n.createdAtKst) : '') + '</span>' +
+    '<span class="bn-alloc">' + parts.join(' · ') + '</span>' +
+  '</div>';
+}
+
+function boardMemberCard(m) {
+  const head = '<div class="bm-head">' + avatar(m.memberId) +
+    '<b>' + esc(m.name) + '</b>' +
+    (m.counts.needs
+      ? '<span class="badge info">신청 ' + m.counts.needs + '건</span>' +
+        '<span class="badge self">' + m.qty + '개</span>' +
+        (m.counts.open ? '<span class="badge open">부족 ' + m.shortage + '개</span>' : '<span class="badge matched">모두 채움</span>')
+      : '<span class="muted small">신청 없음</span>') +
+    '</div>';
+  if (!m.counts.needs) return '<div class="board-member empty-member">' + head + '</div>';
+  return '<div class="board-member">' + head +
+    '<div class="bm-list">' + m.needs.map(boardNeedRow).join('') + '</div>' +
+  '</div>';
+}
+
+function boardGroupsHtml() {
+  const d = state.board.data;
+  if (!d) return '<div class="empty">불러오는 중…</div>';
+  if (!d.totals.needs && !state.board.memberId) {
+    return '<div class="empty"><div class="big">🗓</div><b>이 기간에 올라온 신청이 없습니다.</b><br>기간을 바꾸거나 ‘전체 기간’을 골라 보세요.</div>';
+  }
+  const list = d.members.filter(m => m.active || m.counts.needs);
+  const shown = state.board.memberId ? list.filter(m => m.memberId === state.board.memberId) : list;
+  if (!shown.length) return '<div class="empty">조건에 맞는 신청이 없습니다.</div>';
+  return shown.map(boardMemberCard).join('');
+}
+
+function paintBoard() {
+  if (state.tab !== 'needs' || state.needsView !== 'all') return;
+  const range = $('#boardRangeChips'); if (range) range.innerHTML = boardRangeChips();
+  const status = $('#boardStatusChips'); if (status) status.innerHTML = boardStatusChips();
+  const chips = $('#boardMemberChips'); if (chips) chips.innerHTML = boardMemberChips();
+  const totals = $('#boardTotals'); if (totals) totals.innerHTML = boardTotalsHtml();
+  const groups = $('#boardGroups'); if (groups) groups.innerHTML = boardGroupsHtml();
+  const from = $('#boardFrom'); if (from && from.value !== state.board.from) from.value = state.board.from;
+  const to = $('#boardTo'); if (to && to.value !== state.board.to) to.value = state.board.to;
+}
+
+function boardRangeFor(kind) {
+  if (kind === 'this') { const start = mondayOf(todayISO()); return { from: start, to: addDays(start, 6) }; }
+  if (kind === 'next') { const start = addDays(mondayOf(todayISO()), 7); return { from: start, to: addDays(start, 6) }; }
+  if (kind === 'custom') return { from: state.board.from, to: state.board.to };
+  return { from: '', to: '' };
+}
+
+async function loadBoard() {
+  if (state.tab !== 'needs' || state.needsView !== 'all') return;
+  const groupsBox = $('#boardGroups');
+  if (groupsBox && !state.board.data) groupsBox.innerHTML = '<div class="empty">불러오는 중…</div>';
+  const params = new URLSearchParams();
+  if (state.board.from) params.set('from', state.board.from);
+  if (state.board.to) params.set('to', state.board.to);
+  if (state.board.status && state.board.status !== 'all') params.set('status', state.board.status);
+  try {
+    const data = await api('needs/board?' + params.toString());
+    state.board.data = data;
+    paintBoard();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+function bindBoardInputs() {
+  const from = $('#boardFrom');
+  if (from) from.addEventListener('change', () => {
+    state.board.from = from.value;
+    state.board.range = 'custom';
+    loadBoard();
+  });
+  const to = $('#boardTo');
+  if (to) to.addEventListener('change', () => {
+    state.board.to = to.value;
+    state.board.range = 'custom';
+    loadBoard();
+  });
+}
+
+function reloadNeedsViews() {
+  loadNeeds();
+  if (state.tab === 'needs' && state.needsView === 'all') loadBoard();
 }
 
 function needListHtml() {
   if (!state.needs.length) {
     return '<div class="empty"><div class="big">📝</div><b>아직 올린 신청이 없습니다.</b><br>필요한 게임을 신청하면 내 보유분부터 차감합니다.</div>';
   }
-  return state.needs.map(n => {
-    const statusBadge = n.status === 'matched' ? badge('matched', '수량 채움') : (n.status === 'cancelled' ? badge('cancelled') : badge('open', '부족 ' + n.remaining + '개'));
+  const openList = state.needs.filter(n => n.status === 'open');
+  const banner = openList.length
+    ? '<div class="short-banner">⚠️ 부족한 신청 <b>' + openList.length + '건</b> · 받을 사람을 고르면 채울 수 있습니다' +
+      (openList.length ? ' <button class="short-btn" data-action="shortage" data-game="' + openList[0].gameId + '" data-name="' + esc(openList[0].gameName) +
+        '" data-qty="' + openList[0].qty + '" data-date="' + esc(openList[0].useDate) + '" data-short="' + openList[0].remaining + '">첫 부족 사유 보기</button>' : '') +
+      '</div>'
+    : '';
+  return banner + state.needs.map(n => {
+    const statusBadge = n.status === 'matched' ? badge('matched', '수량 채움')
+      : (n.status === 'cancelled' ? badge('cancelled') : shortButton({ gameId: n.gameId, gameName: n.gameName, qty: n.qty, useDate: n.useDate, shortage: n.remaining }));
     const allocs = n.allocations.length ? n.allocations.map(a => allocRow(n, a)).join('') : '<div class="alloc-row muted">아직 받을 사람이 정해지지 않았습니다.</div>';
-    return '<div class="need-card">' +
+    const cardClass = n.status === 'matched' ? ' matched' : (n.status === 'cancelled' ? ' cancelled' : ' open');
+    return '<div class="need-card' + cardClass + '">' +
       '<div class="top"><span class="title">' + esc(n.gameName) + '</span><span class="badge info">' + n.qty + '개</span>' + statusBadge +
-        '<span class="meta">' + fmtDate(n.useDate) + (n.memo ? ' · ' + esc(n.memo) : '') + '</span></div>' +
+        '<span class="meta">' + fmtDate(n.useDate) + (n.createdAtKst ? ' · 신청 ' + esc(n.createdAtKst) : '') + (n.memo ? ' · ' + esc(n.memo) : '') + '</span></div>' +
       '<div class="alloc">' + allocs + '</div>' +
       '<div class="foot">' +
         '<span class="small muted">' + esc(n.memberName) + ' 신청 · ' + n.allocatedQty + '/' + n.qty + '개 배정</span>' +
         '<span class="acts">' +
           (n.remaining > 0 && n.status !== 'cancelled' ? '<button class="btn xs filled" data-action="match-need" data-id="' + n.id + '">받을 사람 고르기</button>' : '') +
-          (n.status !== 'cancelled' ? '<button class="btn xs text danger" data-action="cancel-need" data-id="' + n.id + '">신청 취소</button>' : '') +
+          (n.status !== 'cancelled'
+            ? '<button class="btn xs text danger" data-action="cancel-need" data-id="' + n.id + '">신청 취소</button>'
+            : '<button class="btn xs filled" data-action="re-need" data-id="' + n.id + '" data-name="' + esc(n.gameName) + '">↻ 다시 신청</button>') +
         '</span>' +
       '</div></div>';
   }).join('');
@@ -571,6 +851,7 @@ async function openMatchStep(need, candidates, selfUsed, shortage) {
       '<input type="checkbox" data-cand-check="' + c.memberId + '" ' + (picked > 0 ? 'checked' : '') + (max > 0 ? '' : ' disabled') + '>' +
       avatar(c.memberId) +
       '<span class="info"><b>' + esc(c.name) + ' 님 소유</b><small>보유 ' + c.holding + '개 · 여유 ' + c.available + '개</small>' +
+        ((c.claims || []).length ? '<small class="note-line">선점 ' + claimText(c.claims) + '</small>' : '') +
         (c.note ? '<small class="note-line">⚠ ' + esc(c.note) + '</small>' : '') + '</span>' +
       '<input class="qty-input" type="number" min="0" max="' + max + '" value="' + picked + '" data-cand-qty="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
     '</label>';
@@ -582,6 +863,9 @@ async function openMatchStep(need, candidates, selfUsed, shortage) {
     '<div class="modal-body">' +
       '<div class="summary-line">필요 <b>' + need.qty + '개</b> · 내 보유분에서 <b>' + used + '개</b> 사용' +
         (left > 0 ? ' · <b>' + left + '개</b> 부족' : ' · <b>모두 채웠습니다</b>') + '</div>' +
+      ((need.claims || []).length
+        ? '<div class="claim-box"><b>선점 현황</b> — 이 날짜에 이미 나가 있음: ' + claimText(need.claims) + '</div>'
+        : '') +
       (left > 0
         ? '<p class="section-title" style="margin-top:4px">누구에게 받을까요?</p>' +
           '<div class="cand-list">' + rows + '</div>' +
@@ -615,11 +899,12 @@ function findAnyAllocation(id) {
   return fromNeeds.find(a => a.id === Number(id)) || state.rentals.find(a => a.id === Number(id)) || null;
 }
 
-function openReturnModal(id) {
-  const a = findAnyAllocation(id);
+function openReturnModal(id, label, ctx) {
+  const a = ctx ? Object.assign({}, ctx) : findAnyAllocation(id);
+  const actionLabel = label || '반납 완료';
   const ownerNote = a && a.ownerNote ? '<div class="note-inline" style="margin-bottom:10px">⚠ ' + esc(a.ownerNote) + '</div>' : '';
   openModal(
-    '<div class="modal-head"><h2>반납 완료</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<div class="modal-head"><h2>' + esc(actionLabel) + '</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
     '<form id="returnForm" data-id="' + id + '"><div class="modal-body">' +
       (a ? (() => {
         const owner = a.ownerName || a.providerName || '';
@@ -636,7 +921,7 @@ function openReturnModal(id) {
         '<button type="button" class="chip" data-action="fill-return" data-text="">지우기</button></div>' +
       '<p class="small muted" style="margin:10px 0 0">적은 내용은 빌려준 분의 이 게임 특이사항으로도 기록되어, 다음에 빌릴 때 ⚠ 배지로 보입니다.</p>' +
     '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button>' +
-      '<button class="btn filled" type="submit">반납 완료</button></div></form>'
+      '<button class="btn filled" type="submit">' + esc(actionLabel) + '</button></div></form>'
   );
 }
 
@@ -710,10 +995,30 @@ function renderWeek(main) {
       weekCard('돌려받을 게임', w.returnToGet, '다른 사람이 내게 돌려줘야 하는 게임입니다. (내 소유)', 'returnToGet') +
     '</div>' +
     (w.selfUse && w.selfUse.length
-      ? '<div class="card" style="margin-top:16px"><div class="card-head"><h3>내가 쓸 게임 (내 보유분)</h3></div>' +
+      ? '<div class="card" style="margin-top:16px"><div class="card-head" style="justify-content:flex-start;gap:8px">' + weekStamp('now') + '<h3>내가 쓸 게임 (내 보유분)</h3></div>' +
         w.selfUse.map(i => '<div class="witem"><span class="g">' + esc(i.gameName) + '</span><span class="badge info">' + i.qty + '개</span><span class="due">' + fmtDate(i.useDate) + '</span></div>').join('') +
         '</div>'
       : '');
+}
+
+/** 카드 제목 앞 시점 배지 — 이번 주(주고받기) / 지난주(반납·회수) 구분 */
+function weekStamp(kind) {
+  const thisStart = mondayOf(todayISO());
+  const start = (state.week && state.week.weekStart) || thisStart;
+  const diff = Math.round((new Date(start + 'T00:00:00') - new Date(thisStart + 'T00:00:00')) / (7 * 86400000));
+  let text = '';
+  let cls = 'info';
+  if (kind === 'now') {
+    if (diff === 0) { text = '이번 주'; cls = 'info'; }
+    else if (diff === 1) { text = '다음 주'; cls = 'info'; }
+    else if (diff === -1) { text = '지난주'; cls = 'warn'; }
+    else { text = fmtShort(start) + ' 주'; cls = 'info'; }
+  } else {
+    if (diff === 0) { text = '지난주'; cls = 'warn'; }
+    else if (diff === 1) { text = '이번 주'; cls = 'info'; }
+    else { text = '이전 대여'; cls = 'sheet'; }
+  }
+  return '<span class="badge week-stamp ' + cls + '">' + esc(text) + '</span>';
 }
 
 function weekCard(title, groups, hint, kind) {
@@ -731,6 +1036,13 @@ function weekCard(title, groups, hint, kind) {
         const dir = (kind === 'returnToGive' || kind === 'returnToGet')
           ? '→ ' + esc(owner) + ' 님께 반납'
           : '→ ' + esc(target) + ' 님께 전달';
+        const act = kind === 'returnToGive'
+          ? '<button class="btn xs filled" data-action="week-return" data-id="' + i.allocationId + '" data-label="반납 완료" data-dir="give"' +
+            ' data-game="' + esc(i.gameName) + '" data-qty="' + i.qty + '" data-owner="' + esc(owner) + '" data-target="' + esc(target) + '">반납 완료</button>'
+          : kind === 'returnToGet'
+          ? '<button class="btn xs tonal" data-action="week-return" data-id="' + i.allocationId + '" data-label="돌려받았음" data-dir="get"' +
+            ' data-game="' + esc(i.gameName) + '" data-qty="' + i.qty + '" data-owner="' + esc(owner) + '" data-target="' + esc(target) + '">돌려받았음</button>'
+          : '';
         return '<div class="witem">' +
           '<span class="g"><span class="owner">' + esc(owner) + ' 님 소유</span> · ' + esc(i.gameName) +
             (i.ownerNote ? ' <span class="note-line">⚠ ' + esc(i.ownerNote) + '</span>' : '') +
@@ -738,10 +1050,12 @@ function weekCard(title, groups, hint, kind) {
           '<span class="badge info">' + i.qty + '개</span>' +
           (i.extendedCount ? '<span class="badge warn">연장 ' + i.extendedCount + '회</span>' : '') +
           '<span class="due ' + (i.dueDate && i.dueDate < todayISO() ? 'overdue' : '') + '">' + (kind.startsWith('return') || kind === 'receiving' ? '반납 ' + fmtShort(i.dueDate) : fmtShort(i.useDate)) + '</span>' +
+          act +
         '</div>';
       }).join('') + '</div></div>').join('');
   }
-  return '<div class="week-card"><div class="head"><b>' + title + '</b>' + badge(kind === 'returnToGive' || kind === 'returnToGet' ? 'warn' : 'info', count + '건') + '</div>' +
+  const isReturn = kind === 'returnToGive' || kind === 'returnToGet';
+  return '<div class="week-card"><div class="head">' + weekStamp(isReturn ? 'prev' : 'now') + '<b>' + title + '</b>' + badge(isReturn ? 'warn' : 'info', count + '건') + '</div>' +
     '<div class="body"><p class="small muted" style="margin:6px 0 2px">' + hint + '</p>' + body + '</div></div>';
 }
 
@@ -845,9 +1159,18 @@ function renderHistory(main) {
 
   let monthSection = '';
   if (d.month) {
-    const weeks = (d.weeks || []).map(w => '<div class="wgroup"><div class="who">' + fmtShort(w.weekStart) + ' ~ ' + fmtShort(w.weekEnd) + '</div>' +
-      '<div class="witems">' + state.members.map(m => (w.byMember[m.id] ? '<span class="badge info">' + esc(m.shortName || m.name) + ' ' + w.byMember[m.id] + '</span>' : '')).join('') +
-      '<span class="muted small">합계 ' + w.total + '건</span></div></div>').join('');
+    const weeks = (d.weeks || []).map(w => {
+      const chips = (w.items || []).map(it =>
+        '<span class="hchip">' +
+          '<b>' + fmtShort(it.date) + '</b> ' + esc(memberName(it.memberId)) + ' · ' + esc(it.gameName) +
+          (it.source === 'rental' && it.ownerName ? ' <span class="own">' + esc(it.ownerName) + ' 님 소유</span>' : '') +
+        '</span>'
+      ).join('');
+      return '<div class="wgroup"><div class="who">' + fmtShort(w.weekStart) + ' ~ ' + fmtShort(w.weekEnd) + '</div>' +
+        '<div class="witems">' + state.members.map(m => (w.byMember[m.id] ? '<span class="badge info">' + esc(m.shortName || m.name) + ' ' + w.byMember[m.id] + '</span>' : '')).join('') +
+        '<span class="muted small">합계 ' + w.total + '건</span></div>' +
+        '<div class="week-detail">' + (chips || '<span class="muted small">기록 없음</span>') + '</div></div>';
+    }).join('');
     const entries = (d.entries || []).map(e => {
       const ownerCell = (e.source === 'rental' && e.ownerName)
         ? '<b>' + esc(e.ownerName) + ' 님 소유</b>' + (e.requesterName ? ' <span class="dir">→ ' + esc(e.requesterName) + ' 님</span>' : '')
@@ -1148,6 +1471,44 @@ document.addEventListener('click', async (ev) => {
   }
   if (action === 'tab') { closeModal(); setTab(el.dataset.tab); return; }
   if (action === 'logout') { logout(); return; }
+  if (action === 'shortage') {
+    openShortageModal({
+      gameId: el.dataset.game,
+      gameName: el.dataset.name,
+      qty: el.dataset.qty,
+      useDate: el.dataset.date,
+      shortage: el.dataset.short,
+      ownerId: el.dataset.owner
+    });
+    return;
+  }
+  if (action === 'needs-view') {
+    state.needsView = el.dataset.view === 'all' ? 'all' : 'mine';
+    render();
+    if (state.needsView === 'all') loadBoard(); else loadNeeds();
+    return;
+  }
+  if (action === 'board-refresh') { loadBoard(); return; }
+  if (action === 'board-range') {
+    state.board.range = el.dataset.range || 'all';
+    const range = boardRangeFor(state.board.range);
+    state.board.from = range.from;
+    state.board.to = range.to;
+    paintBoard();
+    loadBoard();
+    return;
+  }
+  if (action === 'board-status') {
+    state.board.status = el.dataset.status || 'all';
+    paintBoard();
+    loadBoard();
+    return;
+  }
+  if (action === 'board-member') {
+    state.board.memberId = Number(el.dataset.id) || 0;
+    paintBoard();
+    return;
+  }
 
   if (action === 'pick-member' || action === 'switch-member') {
     const id = Number(el.dataset.id);
@@ -1177,7 +1538,7 @@ document.addEventListener('click', async (ev) => {
     loadGames();
     return;
   }
-  if (action === 'refresh-needs') { loadNeeds(); return; }
+  if (action === 'refresh-needs') { reloadNeedsViews(); return; }
   if (action === 'refresh-rentals') { loadRentals(); return; }
   if (action === 'add-game') { openAddGame(); return; }
   if (action === 'bulk-open') { openBulkModal(); return; }
@@ -1239,6 +1600,7 @@ document.addEventListener('click', async (ev) => {
       closeModal();
       toast(data.remaining > 0 ? (data.allocatedNow + '개를 배정했습니다. ' + data.remaining + '개가 아직 부족합니다.') : '필요한 수량을 모두 채웠습니다.', 'success');
       await loadNeeds();
+      if (state.tab === 'needs' && state.needsView === 'all') loadBoard();
       loadGames();
       if (state.tab === 'week') loadWeek(state.weekDate);
       if (state.tab === 'rentals') loadRentals();
@@ -1249,12 +1611,29 @@ document.addEventListener('click', async (ev) => {
     }
     return;
   }
+  if (action === 're-need') {
+    const id = Number(el.dataset.id);
+    const target = state.needs.find(n => n.id === id);
+    if (!target) return;
+    if (!confirm('취소한 신청을 같은 게임·수량·날짜로 다시 신청할까요?\n' + target.gameName + ' ' + target.qty + '개 · ' + fmtDate(target.useDate))) return;
+    try {
+      const data = await api('needs/' + id + '/repeat', { method: 'POST' });
+      toast('같은 내용으로 다시 신청했습니다.', 'success');
+      await loadNeeds();
+      if (state.needsView === 'all') loadBoard();
+      loadGames();
+      await openMatchStep(data.need, data.candidates, data.selfUsed, data.shortage);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+    return;
+  }
   if (action === 'cancel-need') {
     if (!confirm('이 신청을 취소할까요? 받기로 한 배정도 함께 취소됩니다.')) return;
     try {
       await api('needs/' + el.dataset.id, { method: 'DELETE' });
       toast('신청을 취소했습니다.');
-      loadNeeds(); loadGames();
+      reloadNeedsViews(); loadGames();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -1265,12 +1644,23 @@ document.addEventListener('click', async (ev) => {
     try {
       await api('allocations/' + id, { method: 'PATCH', body: { action: map[action] } });
       toast(map[action] === 'activate' ? '대여 중으로 바꿨습니다.' : '배정을 취소했습니다.', 'success');
-      loadNeeds(); loadGames(); loadRentals(); loadWeek(state.weekDate);
+      reloadNeedsViews(); loadGames(); loadRentals(); loadWeek(state.weekDate);
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
   if (action === 'alloc-return') {
     openReturnModal(Number(el.dataset.id));
+    return;
+  }
+  if (action === 'week-return') {
+    openReturnModal(Number(el.dataset.id), el.dataset.label || '반납 완료', {
+      gameName: el.dataset.game || '',
+      qty: Number(el.dataset.qty) || 0,
+      ownerName: el.dataset.owner || '',
+      providerName: el.dataset.owner || '',
+      requesterName: el.dataset.target || '',
+      relation: el.dataset.dir === 'get' ? 'lent' : 'borrowed'
+    });
     return;
   }
   if (action === 'open-notes') {
@@ -1438,7 +1828,7 @@ document.addEventListener('submit', async (ev) => {
       const data = await api('allocations/' + id, { method: 'PATCH', body: { action: 'return', memo } });
       closeModal();
       toast(data.note ? '반납 완료 — 특이사항도 기록했습니다.' : '반납 완료 — 가용 수량이 바로 복구되었습니다.', 'success');
-      loadNeeds(); loadGames(); loadRentals(); loadWeek(state.weekDate);
+      reloadNeedsViews(); loadGames(); loadRentals(); loadWeek(state.weekDate);
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -1474,6 +1864,7 @@ function renderCandidatesInModal(candidates) {
       '<input type="checkbox" data-cand-check="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
       avatar(c.memberId) +
       '<span class="info"><b>' + esc(c.name) + ' 님 소유</b><small>보유 ' + c.holding + '개 · 여유 ' + c.available + '개</small>' +
+        ((c.claims || []).length ? '<small class="note-line">선점 ' + claimText(c.claims) + '</small>' : '') +
         (c.note ? '<small class="note-line">⚠ ' + esc(c.note) + '</small>' : '') + '</span>' +
       '<input class="qty-input" type="number" min="0" max="' + max + '" value="0" data-cand-qty="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
     '</label>';
@@ -1490,6 +1881,7 @@ function renderCandidatesInModal(candidates) {
 function openNeedDialog(gameId, gameName) {
   const item = state.games.items.find(g => g.id === Number(gameId));
   state.needGame = item || { id: gameId, name: gameName, qty: {}, available: {} };
+  state.needsView = 'mine';
   setTab('needs');
   setTimeout(() => {
     if (!state.needGame) return;
@@ -1545,5 +1937,5 @@ window.addEventListener('hashchange', () => {
   if (TAB_TITLES[tab] && tab !== state.tab) setTab(tab);
 });
 
-setTab(window.location.hash.replace('#', '') || 'holds');
+setTab(window.location.hash.replace('#', '') || 'needs');
 boot();

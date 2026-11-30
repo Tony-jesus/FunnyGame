@@ -53,7 +53,9 @@ function walk(dir, segments) {
   }
 }
 walk(API_DIR, []);
-routes.sort((a, b) => b.pattern.length - a.pattern.length);
+// 정적 경로를 먼저 맞춥니다. (/api/needs/batch 가 /api/needs/[id] 보다 먼저)
+const dynamicCount = r => r.pattern.filter(p => p.startsWith('[') && p.endsWith(']')).length;
+routes.sort((a, b) => dynamicCount(a) - dynamicCount(b) || b.pattern.length - a.pattern.length);
 
 const modules = new Map();
 async function loadModule(file) {

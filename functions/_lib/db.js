@@ -9,6 +9,7 @@
  */
 
 import { SEED } from './seed.js';
+import { kstStamp } from './http.js';
 
 export const SCHEMA_SQL = [
   `CREATE TABLE IF NOT EXISTS settings (
@@ -255,6 +256,56 @@ export const BUSY_SELECT = `
      AND n.status <> 'cancelled'
      AND n.use_date <= ?
      AND (n.member_id <> a.provider_member_id OR COALESCE(a.due_date, n.use_date) >= ?)`;
+
+/**
+ * 선점 현황 — 그 날짜에 이미 나가 있는(가용 수량을 줄이고 있는) 대여·신청.
+ * busyMap 과 똑같은 조건으로 세므로 '가용 0'의 이유가 그대로 보입니다.
+ * → [{ memberId, memberName, ownerId, ownerName, qty, useDate, dueDate, createdAt, createdAtKst, isSelf }]
+ */
+export async function claimsMap(db, date, gameIds) {
+  const params = [date, date];
+  let sql = `SELECT n.game_id AS game_id, n.member_id AS requester_id, a.provider_member_id AS owner_id,
+                    SUM(a.qty) AS qty, MIN(n.use_date) AS first_date,
+                    MAX(COALESCE(a.due_date, n.use_date)) AS last_due,
+                    MIN(n.created_at) AS created_at,
+                    CASE WHEN MAX(CASE WHEN a.state = 'active' THEN 1 ELSE 0 END) = 1 THEN 'active' ELSE 'reserved' END AS state,
+                    rm.name AS requester_name, rm.color AS requester_color,
+                    om.name AS owner_name
+               FROM allocations a
+               JOIN needs n ON n.id = a.need_id
+               JOIN members rm ON rm.id = n.member_id
+               JOIN members om ON om.id = a.provider_member_id
+              WHERE a.state IN ('reserved', 'active')
+                AND n.status <> 'cancelled'
+                AND n.use_date <= ?
+                AND (n.member_id <> a.provider_member_id OR COALESCE(a.due_date, n.use_date) >= ?)`;
+  if (Array.isArray(gameIds) && gameIds.length) {
+    sql += ' AND n.game_id IN (' + gameIds.map(() => '?').join(',') + ')';
+    params.push(...gameIds);
+  }
+  sql += ' GROUP BY n.game_id, n.member_id, a.provider_member_id ORDER BY MIN(n.created_at), MIN(a.id)';
+  const res = await db.prepare(sql).bind(...params).all();
+  const map = new Map();
+  for (const row of res.results || []) {
+    const gameId = Number(row.game_id);
+    if (!map.has(gameId)) map.set(gameId, []);
+    map.get(gameId).push({
+      memberId: Number(row.requester_id),
+      memberName: row.requester_name,
+      memberColor: row.requester_color,
+      ownerId: Number(row.owner_id),
+      ownerName: row.owner_name,
+      qty: Number(row.qty) || 0,
+      useDate: row.first_date,
+      dueDate: row.last_due,
+      createdAt: row.created_at,
+      createdAtKst: kstStamp(row.created_at),
+      state: row.state,
+      isSelf: Number(row.requester_id) === Number(row.owner_id)
+    });
+  }
+  return map;
+}
 
 /** (게임, 회원)별 오늘/지정일 기준 가용 수량 맵 */
 export async function busyMap(db, date, gameIds) {

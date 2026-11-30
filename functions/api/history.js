@@ -81,13 +81,24 @@ export async function onRequestGet(context) {
     for (const r of monthList) {
       const { start, end } = weekRange(r.d);
       const key = start;
-      if (!weekMap.has(key)) weekMap.set(key, { weekStart: start, weekEnd: end, total: 0, byMember: {}, bySource: {} });
+      if (!weekMap.has(key)) weekMap.set(key, { weekStart: start, weekEnd: end, total: 0, byMember: {}, bySource: {}, items: [] });
       const w = weekMap.get(key);
       w.total += 1;
       w.byMember[r.member_id] = (w.byMember[r.member_id] || 0) + 1;
       w.bySource[r.source] = (w.bySource[r.source] || 0) + 1;
+      if (w.items.length < 80) {
+        w.items.push({
+          date: r.d,
+          memberId: r.member_id,
+          gameName: r.game_name,
+          source: r.source,
+          ownerName: r.owner_name || null,
+          requesterName: r.requester_name || null
+        });
+      }
     }
     weeks = Array.from(weekMap.values()).sort((a, b) => (a.weekStart < b.weekStart ? -1 : 1));
+    for (const w of weeks) w.items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.memberId - b.memberId));
 
     entries = monthList.slice(0, 400).map(r => ({
       date: r.d,

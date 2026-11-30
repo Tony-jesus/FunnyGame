@@ -154,13 +154,14 @@ export async function onRequestGet(context) {
  * 현 위치 — 지금 밖으로 나가 있거나(대여 중) 나갈 예정(대여 요청)인 건.
  *   · 내가 내 것을 쓰는 건(본인)은 '이동'이 아니므로 뺍니다.
  * → [{ allocationId, state, qty, holderId, holderName, ownerId, ownerName,
- *      useDate, dueDate, when, whenKst }]
+ *      useDate, dueDate, when, whenKst, changed, changedKst }]
+ *   · changed/changedKst = 마지막 상태 변경(받았어요·반납·연장) 시각 — 📍 현 위치에 표시
  */
 async function whereaboutsMap(db, gameIds) {
   const map = new Map();
   if (!Array.isArray(gameIds) || !gameIds.length) return map;
   const rows = await db.prepare(
-    `SELECT a.id, a.qty, a.state, a.due_date, a.created_at, a.updated_at,
+    `SELECT a.id, a.qty, a.state, a.due_date, a.created_at, a.updated_at, a.activated_at,
             n.game_id, n.use_date, n.member_id AS holder_id, n.created_at AS need_created_at,
             hm.name AS holder_name, a.provider_member_id AS owner_id, om.name AS owner_name
        FROM allocations a
@@ -176,7 +177,9 @@ async function whereaboutsMap(db, gameIds) {
   for (const row of rows.results || []) {
     const gameId = Number(row.game_id);
     const active = row.state === 'active';
-    const when = active ? (row.updated_at || row.created_at) : row.created_at;
+    const when = active ? (row.activated_at || row.created_at) : row.created_at;
+    /* 마지막 상태 변경 시각 — 받았어요(activate) · 연장(extend) · 반납 후에도 남는 값 */
+    const changed = row.updated_at || row.activated_at || row.created_at;
     if (!map.has(gameId)) map.set(gameId, []);
     map.get(gameId).push({
       allocationId: Number(row.id),
@@ -189,7 +192,9 @@ async function whereaboutsMap(db, gameIds) {
       useDate: row.use_date || null,
       dueDate: row.due_date || null,
       when: when || null,
-      whenKst: kstStamp(when)
+      whenKst: kstStamp(when),
+      changed: changed || null,
+      changedKst: kstStamp(changed)
     });
   }
   return map;

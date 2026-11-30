@@ -41,7 +41,7 @@ export async function needDetail(db, needId, options) {
   const opts = options || {};
   const need = await db.prepare(
     `SELECT n.*, g.name AS game_name, g.kind AS game_kind, g.category, g.subcategory,
-            m.name AS member_name, m.short_name AS member_short
+            m.name AS member_name, m.short_name AS member_short, m.color AS member_color
        FROM needs n
        JOIN games g ON g.id = n.game_id
        JOIN members m ON m.id = n.member_id
@@ -99,6 +99,23 @@ export async function needDetail(db, needId, options) {
     remaining,
     candidates: []
   };
+
+  /* 매칭 모달의 맨 첫 줄 — 신청자 본인의 보유분(이미 확정된 몫) */
+  if (opts.withCandidates) {
+    const mine = await availableQty(db, need.member_id, need.game_id, need.use_date);
+    detail.selfInfo = {
+      memberId: need.member_id,
+      name: need.member_name,
+      shortName: need.member_short,
+      color: need.member_color || null,
+      holding: mine.qty,
+      busy: mine.busy,
+      available: mine.available,
+      used: allocations
+        .filter(a => a.isSelf && a.state !== 'cancelled')
+        .reduce((sum, a) => sum + a.qty, 0)
+    };
+  }
 
   if (opts.withCandidates && remaining > 0 && need.status !== 'cancelled') {
     detail.candidates = await candidatesFor(db, need);

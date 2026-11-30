@@ -301,7 +301,7 @@ function loadTabData(tab) {
   if (!state.me) return;
   if (tab === 'holds' && state.holdsView === 'needs') loadNeeds();
   else if (tab === 'holds' && state.holdsView === 'board') loadBoard();
-  else if (tab === 'holds') { loadLoans(); if (!state.games.items.length) loadGames(); }
+  else if (tab === 'holds') { loadLoans(); loadGames(); }
   if (tab === 'week') loadWeek(state.weekDate);
   if (tab === 'rentals') loadRentals();
   if (tab === 'history') loadHistory(state.history.year, state.history.month);
@@ -417,7 +417,7 @@ function loanRowHtml(l) {
     '</span>';
   const meta = '<span class="loan-meta">' +
       '<span class="loan-qty">' + (Number(l.qty) || 0) + '개</span>' +
-      '<span>' + (active ? '대여 ' : '신청 ') + esc(l.whenKst || '-') + '</span>' +
+      '<span>' + (active ? '변경 ' : '신청 ') + esc(l.changedKst || l.whenKst || '-') + '</span>' +
       '<span class="loan-due' + (l.overdue ? ' overdue' : '') + '">반납 ' + (l.dueDate ? fmtShort(l.dueDate) : '미정') + '</span>' +
     '</span>';
   const mine = l.relation === 'lent' ? '<span class="badge rental">내가 빌려준 것</span>'
@@ -460,6 +460,35 @@ async function loadLoans() {
     state.loans.loaded = true;
     paintLoans();
   } catch (err) {
+    console.warn(err);
+  }
+}
+
+/**
+ * 대여 상태를 바꾼 직후 — 📦 현재 대여 중 N건 · 📍 현 위치 · 각 목록을 한 번에 최신으로.
+ * (받았어요 · 반납했어요 · 연장 · 취소 · 매칭 뒤 첫 탭으로 돌아가면 바로 반영)
+ */
+async function refreshAfterLoanChange() {
+  await Promise.all([
+    loadLoans(),
+    loadGames(),
+    loadNeeds(),
+    loadRentals(),
+    loadWeek(state.weekDate)
+  ]);
+  /* 요약 숫자(대여 중 · 대여 요청 건수)도 bootstrap 기준으로 맞춥니다. */
+  try {
+    const b = await api('bootstrap');
+    if (b && b.stats) {
+      state.stats = b.stats;
+      state.loans.activeCount = Number(b.stats.activeLoans) || 0;
+      state.loans.reservedCount = Number(b.stats.reservedLoans) || 0;
+    }
+    if (b && b.members) state.members = b.members;
+    paintLoans();
+    updateGamesTable();
+  } catch (err) {
+    /* 통계를 못 받아도 위 목록은 이미 최신입니다. */
     console.warn(err);
   }
 }
@@ -603,7 +632,7 @@ function whereaboutsHtml(item) {
   if (!list.length) return '';
   return list.map(w => {
     const parts = [esc(w.ownerName) + ' 소유 ' + w.qty + '개'];
-    if (w.whenKst) parts.push(esc(w.whenKst));
+    if (w.changedKst || w.whenKst) parts.push('변경 ' + (w.changedKst || w.whenKst));
     if (w.state === 'active') {
       if (w.dueDate) parts.push('반납 ' + fmtShort(w.dueDate));
       return '<span class="where-line active">📍 현 위치: ' + esc(w.holderName) + ' 대여 중 (' + parts.join(' · ') + ')</span>';
@@ -1186,11 +1215,56 @@ async function loadNeeds() {
 }
 
 /* ---------------- 매칭 모달 ---------------- */
+/* 매칭 모달 맨 첫 줄 — 내 보유분(신청할 때 이미 내 몫으로 차감된 수량).
+   테스트에서 이 두 함수를 app.js 에서 그대로 떼어 실행해 확인합니다. */
+function matchSelfPlan(need, selfUsed) {
+  const n = need || {};
+  const info = n.selfInfo || {};
+  const needQty = Math.max(0, Number(n.qty) || 0);
+  const holding = Math.max(0, Number(info.holding) || 0);
+  const usedFromInfo = Math.max(0, Number(info.used) || 0);
+  let used = Number(selfUsed);
+  if (!Number.isFinite(used) || used < 0) used = usedFromInfo;
+  if (!used) used = usedFromInfo;
+  if (needQty > 0) used = Math.min(used, needQty);
+  if (used <= 0 && holding <= 0) return null;
+  const available = Math.max(0, Number(info.available) || 0);
+  const name = info.name || n.memberName || '나';
+  return {
+    memberId: Number(info.memberId || n.memberId || 0),
+    name: name,
+    color: info.color || '',
+    holding: holding,
+    available: available,
+    qty: used,
+    checked: used > 0,
+    label: name + ' 님 소유',
+    tag: '(내 보유)',
+    sub: used > 0
+      ? '보유 ' + holding + '개 · 이번 신청에 ' + used + '개 사용'
+      : '보유 ' + holding + '개 · 이번 신청에는 쓰지 않음' + (available > 0 ? ' (지금 여유 ' + available + '개)' : '')
+  };
+}
+
+function matchSelfRowHtml(plan) {
+  if (!plan) return '';
+  const ch = String(plan.name || '?').slice(0, 1);
+  return '<label class="cand self' + (plan.checked ? ' selected' : '') + '" data-self-row="1">' +
+    '<input type="checkbox" data-self-check="1" ' + (plan.checked ? 'checked ' : '') + 'disabled aria-label="내 보유분 자동 사용">' +
+    '<span class="avatar" style="background:' + esc(plan.color || '#1a73e8') + '">' + esc(ch) + '</span>' +
+    '<span class="info"><b>' + esc(plan.label) + '</b> <span class="self-tag">' + esc(plan.tag) + '</span>' +
+      '<small>' + esc(plan.sub) + '</small></span>' +
+    '<input class="qty-input" type="number" value="' + plan.qty + '" data-self-qty="1" disabled aria-label="내 보유분 사용 수량">' +
+  '</label>';
+}
+
 async function openMatchStep(need, candidates, selfUsed, shortage) {
   const selfSum = (need.allocations || []).filter(a => a.isSelf && a.state !== 'cancelled').reduce((sum, a) => sum + a.qty, 0);
   const used = (selfUsed === null || selfUsed === undefined) ? selfSum : selfUsed;
   const left = (shortage === null || shortage === undefined) ? need.remaining : shortage;
-  state.pending = { need, candidates: candidates || need.candidates || [], selfUsed: used, shortage: left };
+  const selfPlan = matchSelfPlan(need, used);
+  const selfRow = matchSelfRowHtml(selfPlan);
+  state.pending = { need, candidates: candidates || need.candidates || [], selfUsed: used, shortage: left, selfPlan };
   const cands = state.pending.candidates;
   let leftToPick = Math.max(0, left);
   const rows = cands.map(c => {
@@ -1208,19 +1282,24 @@ async function openMatchStep(need, candidates, selfUsed, shortage) {
   }).join('');
 
   const canAuto = cands.some(c => c.available > 0);
+  const selfQty = selfPlan ? selfPlan.qty : 0;
+  const showList = !!selfRow || left > 0;
   openModal(
     '<div class="modal-head"><h2>' + esc(need.gameName) + ' 받기</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
     '<div class="modal-body">' +
-      '<div class="summary-line">필요 <b>' + need.qty + '개</b> · 내 보유분에서 <b>' + used + '개</b> 사용' +
+      '<div class="summary-line">필요 <b>' + need.qty + '개</b> · 내 보유분에서 <b>' + selfQty + '개</b> 사용' +
         (left > 0 ? ' · <b>' + left + '개</b> 부족' : ' · <b>모두 채웠습니다</b>') + '</div>' +
       ((need.claims || []).length
         ? '<div class="claim-box"><b>선점 현황</b> — 이 날짜에 이미 나가 있음: ' + claimText(need.claims) + '</div>'
         : '') +
-      (left > 0
+      (showList
         ? '<p class="section-title" style="margin-top:4px">누구에게 받을까요?</p>' +
-          '<div class="cand-list">' + rows + '</div>' +
-          '<p class="small muted" style="margin-top:10px">여유 수량까지만 고를 수 있습니다. 직접 고르거나, 여유가 많은 사람부터 자동으로 받을 수 있어요.</p>'
-        : '<p class="small muted">내 보유분으로 충분해서 다른 사람에게 받을 필요가 없습니다.</p>') +
+          '<div class="cand-list">' + selfRow + (left > 0 ? rows : '') + '</div>' +
+          (left > 0
+            ? '<p class="small muted" style="margin-top:10px">' + (selfRow ? '내 보유분은 이미 내 몫으로 잡혀 있어요. ' : '') +
+              '여유 수량까지만 고를 수 있습니다. 직접 고르거나, 여유가 많은 사람부터 자동으로 받을 수 있어요.</p>'
+            : '<p class="small muted" style="margin-top:10px">내 보유분으로 충분해서 다른 사람에게 받을 필요가 없습니다.</p>')
+        : '<p class="small muted">이미 필요한 수량이 모두 채워져 있습니다.</p>') +
     '</div>' +
     '<div class="modal-foot">' +
       '<button class="btn text" data-action="close-modal">나중에</button>' +
@@ -1871,11 +1950,8 @@ document.addEventListener('click', async (ev) => {
       const data = await api('needs/' + id + '/allocate', { method: 'POST', body });
       closeModal();
       toast(data.remaining > 0 ? (data.allocatedNow + '개를 배정했습니다. ' + data.remaining + '개가 아직 부족합니다.') : '필요한 수량을 모두 채웠습니다.', 'success');
-      await loadNeeds();
-      if (boardVisible()) loadBoard();
-      loadGames();
-      if (state.tab === 'week') loadWeek(state.weekDate);
-      if (state.tab === 'rentals') loadRentals();
+      if (boardVisible()) await loadBoard();
+      await refreshAfterLoanChange();
     } catch (err) {
       toast(err.message, 'error');
       const d = err.data;
@@ -1905,7 +1981,7 @@ document.addEventListener('click', async (ev) => {
     try {
       await api('needs/' + el.dataset.id + '?purge=1', { method: 'DELETE' });
       toast('삭제했습니다.', 'success');
-      reloadNeedsViews(); loadGames(); loadRentals(); loadLoans();
+      reloadNeedsViews(); await refreshAfterLoanChange();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -1914,7 +1990,7 @@ document.addEventListener('click', async (ev) => {
     try {
       await api('needs/' + el.dataset.id, { method: 'DELETE' });
       toast('신청을 취소했습니다.');
-      reloadNeedsViews(); loadGames();
+      reloadNeedsViews(); await refreshAfterLoanChange();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -1925,7 +2001,7 @@ document.addEventListener('click', async (ev) => {
     try {
       await api('allocations/' + id, { method: 'PATCH', body: { action: map[action] } });
       toast(map[action] === 'activate' ? '대여 중으로 바꿨습니다.' : '배정을 취소했습니다.', 'success');
-      reloadNeedsViews(); loadGames(); loadRentals(); loadWeek(state.weekDate); loadLoans();
+      reloadNeedsViews(); await refreshAfterLoanChange();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -1939,7 +2015,7 @@ document.addEventListener('click', async (ev) => {
     try {
       await api('allocations/' + id, { method: 'PATCH', body: { action: 'activate' } });
       toast(label + ' — 대여 중으로 바꿨습니다.', 'success');
-      loadWeek(state.weekDate); loadNeeds(); loadRentals(); loadGames(); loadLoans();
+      await refreshAfterLoanChange();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -2184,7 +2260,7 @@ document.addEventListener('submit', async (ev) => {
       const data = await api('allocations/' + id, { method: 'PATCH', body: { action: 'return', memo } });
       closeModal();
       toast(data.note ? '반납 완료 — 특이사항도 기록했습니다.' : '반납 완료 — 가용 수량이 바로 복구되었습니다.', 'success');
-      reloadNeedsViews(); loadGames(); loadRentals(); loadWeek(state.weekDate); loadLoans();
+      reloadNeedsViews(); await refreshAfterLoanChange();
     } catch (err) { toast(err.message, 'error'); }
     return;
   }
@@ -2206,7 +2282,7 @@ document.addEventListener('submit', async (ev) => {
       await api('allocations/' + id, { method: 'PATCH', body: { action: 'extend', dueDate: $('#extDate').value, memo: $('#extMemo').value.trim() } });
       closeModal();
       toast('반납 기간을 연장했습니다.', 'success');
-      loadNeeds(); loadRentals(); loadWeek(state.weekDate); loadLoans();
+      await refreshAfterLoanChange();
     } catch (err) { toast(err.message, 'error'); }
   }
 });
@@ -2214,6 +2290,9 @@ document.addEventListener('submit', async (ev) => {
 /* 후보를 다시 그리는 작은 도우미 (재시도용) */
 function renderCandidatesInModal(candidates) {
   const shortage = state.pending ? state.pending.shortage : 1;
+  const selfRow = state.pending
+    ? matchSelfRowHtml(state.pending.selfPlan || matchSelfPlan(state.pending.need, state.pending.selfUsed))
+    : '';
   const rows = candidates.map(c => {
     const max = Math.max(0, c.available);
     return '<label class="cand' + (max > 0 ? '' : '') + '">' +
@@ -2227,7 +2306,7 @@ function renderCandidatesInModal(candidates) {
   }).join('');
   openModal(
     '<div class="modal-head"><h2>받을 수 있는 사람</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
-    '<div class="modal-body"><div class="summary-line">' + shortage + '개가 부족합니다. 받을 사람과 수량을 골라 주세요.</div><div class="cand-list">' + rows + '</div></div>' +
+    '<div class="modal-body"><div class="summary-line">' + shortage + '개가 부족합니다. 받을 사람과 수량을 골라 주세요.</div><div class="cand-list">' + selfRow + rows + '</div></div>' +
     '<div class="modal-foot"><button class="btn text" data-action="close-modal">닫기</button>' +
     (state.pending && state.pending.need ? '<button class="btn filled" data-action="manual-match" data-id="' + state.pending.need.id + '">선택한 사람에게 받기</button>' : '') + '</div>'
   );

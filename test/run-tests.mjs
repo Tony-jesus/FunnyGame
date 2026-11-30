@@ -1399,7 +1399,7 @@ test('내 신청 카드 — 삭제는 확인창 없이 즉시', () => {
   const branch = appJs.slice(appJs.indexOf("if (action === 'delete-need')"), appJs.indexOf("if (action === 'cancel-need')"));
   assert(!branch.includes('confirm('), 'confirm 없이 즉시 삭제');
   assert(branch.includes("toast('삭제했습니다.', 'success')"), '삭제 토스트');
-  assert(branch.includes('reloadNeedsViews(); loadGames(); loadRentals();'), '목록 즉시 갱신');
+  assert(branch.includes('reloadNeedsViews(); await refreshAfterLoanChange();'), '목록 즉시 갱신');
 });
 test('보유 게임 화면 제목 — 전체 보유 게임 현황 (추가 가능)', () => {
   assert(appJs.includes("'전체 보유 게임 현황 (추가 가능)'"), '1번 탭 기본 화면 제목');
@@ -1856,7 +1856,7 @@ test('클릭하면 소유자 → 대여자 · 일시 · 반납일 · 상태 내�
   assert(appJs.includes('function loanPanelHtml()'), '내역 패널');
   assert(appJs.includes('님 소유'), '원소유자 표기');
   assert(appJs.includes("' 님' + (active ? ' 대여 중' : ' 대여 요청')"), '대여자 표기');
-  assert(appJs.includes("(active ? '대여 ' : '신청 ')"), '대여/신청 일시');
+  assert(appJs.includes("(active ? '변경 ' : '신청 ')"), '마지막 변경(대여/신청) 일시');
   assert(appJs.includes('">반납 \' + (l.dueDate ? fmtShort(l.dueDate) : \'미정\')'), '반납 예정일');
   assert(appJs.includes("badge(active ? 'active' : 'reserved')"), '상태 배지');
   assert(appJs.includes("연장 ' + (Number(l.extendedCount) || 1) + '회"), '연장 표시');
@@ -1881,6 +1881,247 @@ test('대여 중 건네받은 시각(activated_at)을 따로 기록', () => {
   assert(schemaSql.includes('activated_at TEXT'), 'schema.sql 에도 컬럼');
   assert(activateBranch.includes('activated_at = COALESCE(activated_at, ?)'), 'activate 시 기록');
 });
+/* =====================================================================
+   24. 매칭 모달 — 내 보유분 맨 첫 줄 자동 체크
+   ===================================================================== */
+console.log('\n[24] 매칭 모달 — 내 보유분 행 자동 체크');
+/* 모달의 본인 행 계산·HTML 함수는 app.js 안에 그대로 두고, 그 부분만 떼어 진짜로 실행합니다. */
+const selfEscChunk = appJs.slice(appJs.indexOf('function esc('), appJs.indexOf('function activeMembers('));
+const selfMatchChunk = appJs.slice(appJs.indexOf('function matchSelfPlan'), appJs.indexOf('/* ---------------- 연장 모달'));
+const selfHelpers = new Function(selfEscChunk + selfMatchChunk + '\nreturn { matchSelfPlan, matchSelfRowHtml };')();
+
+test('매칭 모달 함수를 app.js 에서 떼어 실행할 수 있음', () => {
+  assert(typeof selfHelpers.matchSelfPlan === 'function', 'matchSelfPlan');
+  assert(typeof selfHelpers.matchSelfRowHtml === 'function', 'matchSelfRowHtml');
+});
+
+/* 신청자(강신미) 보유 4개 · 이번 신청 6개 → 내 보유 4개 자동 사용, 2개 부족 */
+const mmGame = await call(gamesApi, 'POST', { token: tokens[1], body: { name: '테스트 내보유매칭', category: '수학', qty: 4 } });
+const mmGameId = mmGame.data.game.id;
+await call(holdingsApi, 'PUT', { token: tokens[3], params: { id: String(mmGameId) }, body: { qty: 2 } });
+const SELF_DATE = addDays(TODAY, 15);
+const mmNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: mmGameId, qty: 6, useDate: SELF_DATE } });
+test('API — 내 보유 4개 중 4개 자동 사용 · 2개 부족', () => {
+  assertEqual(mmNeed.status, 201);
+  assertEqual(mmNeed.data.selfUsed, 4);
+  assertEqual(mmNeed.data.shortage, 2);
+  assertEqual(mmNeed.data.need.remaining, 2);
+  const s = mmNeed.data.need.selfInfo;
+  assert(s, 'selfInfo 가 함께 내려옴');
+  assertEqual(s.memberId, 1, '신청자 본인');
+  assertEqual(s.name, '강신미');
+  assertEqual(s.holding, 4, '내 보유');
+  assertEqual(s.used, 4, '이번 신청에 쓴 내 보유분');
+});
+const mmNeedId = mmNeed.data.need.id;
+const mmPlan = selfHelpers.matchSelfPlan(mmNeed.data.need, mmNeed.data.selfUsed);
+test('모달 계산 — 내 보유 행 자동 체크 · 수량 4', () => {
+  assert(mmPlan, '행이 나옴');
+  assertEqual(mmPlan.checked, true, '자동 체크');
+  assertEqual(mmPlan.qty, 4, '수량 칸');
+  assertEqual(mmPlan.label, '강신미 님 소유', '이름');
+  assertEqual(mmPlan.tag, '(내 보유)', '내 보유 표시');
+  assert(mmPlan.sub.includes('보유 4개'), '보유 수량 안내');
+});
+const mmRow = selfHelpers.matchSelfRowHtml(mmPlan);
+test('행 모양 — ☑ 체크 · 수량칸 4 · (내 보유) · 다른 사람 목록과 분리', () => {
+  assert(mmRow.includes('(내 보유)'), '(내 보유) 표시');
+  assert(mmRow.includes('강신미 님 소유'), '이름');
+  assert(/<input type="checkbox"[^>]*checked[^>]*disabled/.test(mmRow), '체크된 채 고정');
+  assert(mmRow.includes('value="4"'), '수량 칸 4');
+  assert(mmRow.includes('data-self-row'), '본인 행 식별');
+  assert(!mmRow.includes('data-cand-check'), '다른 사람 체크 목록에 안 섞임');
+  assert(!mmRow.includes('data-cand-qty'), '다른 사람 수량에 안 섞임');
+});
+
+test('모달 본문 — 본인 행이 목록 맨 첫 줄 · 부족분만 아래 사람들', () => {
+  assert(appJs.includes('matchSelfRowHtml(selfPlan)'), '본인 행 사용');
+  assert(appJs.includes('shortage: left, selfPlan }'), '본인 행 상태 보관');
+  assert(appJs.includes("'<div class=\"cand-list\">' + selfRow + (left > 0 ? rows : '')"), '내 보유 행이 맨 위, 남은 부족분만 아래에');
+  assert(appJs.includes('const showList = !!selfRow || left > 0'), '내 보유로 충분해도 목록(본인 행)을 보여줌');
+});
+
+const mmAlloc = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(mmNeedId) },
+  body: { picks: [{ memberId: 3, qty: 2 }] }
+});
+test('부족분 2개만 다른 사람에게 — 내 4 + 남의 2 = 6개로 채움', () => {
+  assertEqual(mmAlloc.status, 200);
+  const allocs = mmAlloc.data.need.allocations;
+  assertEqual(allocs.filter(a => a.isSelf).reduce((s, a) => s + a.qty, 0), 4, '내 보유분');
+  assertEqual(allocs.reduce((s, a) => s + a.qty, 0), 6, '전체 할당');
+  assertEqual(mmAlloc.data.need.remaining, 0, '남은 수량 0');
+  assertEqual(mmAlloc.data.need.status, 'matched', '채움');
+  assertEqual(mmAlloc.data.need.selfInfo.used, 4, '다시 계산해도 내 보유 4');
+});
+
+const mmDetail = await call(needApi, 'GET', { token: tokens[1], params: { id: String(mmNeedId) } });
+const mmPlanAfter = selfHelpers.matchSelfPlan(mmDetail.data.need, null);
+test('채운 뒤 다시 열어도 내 보유 행은 체크·수량 그대로', () => {
+  assertEqual(mmDetail.data.need.remaining, 0);
+  assertEqual(mmPlanAfter.checked, true);
+  assertEqual(mmPlanAfter.qty, 4);
+  assertEqual(mmPlanAfter.holding, 4);
+});
+
+const mmOnlyNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: mmGameId, qty: 2, useDate: addDays(SELF_DATE, 1) } });
+test('내 보유 2개로 충분한 신청 — 내 보유 행 2개 체크 · 부족 0', () => {
+  assertEqual(mmOnlyNeed.status, 201);
+  assertEqual(mmOnlyNeed.data.selfUsed, 2);
+  assertEqual(mmOnlyNeed.data.shortage, 0);
+  assertEqual(mmOnlyNeed.data.need.status, 'matched');
+  const p = selfHelpers.matchSelfPlan(mmOnlyNeed.data.need, mmOnlyNeed.data.selfUsed);
+  assertEqual(p.checked, true, '충분해도 열어볼 때 체크');
+  assertEqual(p.qty, 2);
+  assertEqual(mmOnlyNeed.data.need.remaining, 0);
+  assertEqual(mmOnlyNeed.data.need.allocations.filter(a => a.isSelf).length, 1, '본인 몫 한 줄');
+});
+
+test('내 보유 0 · 다른 사람에게만 받는 신청은 내 보유 행 없음', () => {
+  const none = selfHelpers.matchSelfPlan({ id: 9001, qty: 2, memberId: 2, memberName: '윤정연', allocations: [], selfInfo: { memberId: 2, name: '윤정연', holding: 0, used: 0, available: 0 } }, 0);
+  assertEqual(none, null);
+  const noInfo = selfHelpers.matchSelfPlan({ id: 9002, qty: 1, memberId: 2, memberName: '윤정연', allocations: [] }, 0);
+  assertEqual(noInfo, null);
+});
+
+test('보유 1개 · 필요 5개 → 내 보유 1개 체크·수량 1 (작은 값)', () => {
+  const p = selfHelpers.matchSelfPlan({ id: 9003, qty: 5, memberId: 1, memberName: '강신미', allocations: [], selfInfo: { memberId: 1, name: '강신미', holding: 1, used: 1, available: 0 } }, 1);
+  assertEqual(p.checked, true);
+  assertEqual(p.qty, 1);
+  assertEqual(p.holding, 1);
+});
+
+test('필요 수량보다 큰 값을 넘겨도 수량은 필요 수량까지만', () => {
+  const p = selfHelpers.matchSelfPlan(mmOnlyNeed.data.need, 9);
+  assertEqual(p.qty, 2);
+  const s = mmOnlyNeed.data.need.selfInfo;
+  assertEqual(s.used, 2, '내 보유 사용');
+});
+
+test('내 보유 행 스타일 — 파란 테두리 · (내 보유) 칩 · 고정 수량칸', () => {
+  assert(appCss.includes('.cand.self {'), '본인 행');
+  assert(appCss.includes('.cand .self-tag'), '(내 보유) 칩');
+  assert(appCss.includes('.cand input.qty-input:disabled'), '고정 수량칸');
+  assert(appCss.includes('box-shadow: inset 3px 0 0 var(--blue)'), '체크된 본인 행 강조');
+});
+
+/* 캐시 무력화 — 일반 새로고침만으로 최신 app.js/app.css 가 내려오게 */
+test('app.js · app.css 에 버전 쿼리 (캐시 무력화)', () => {
+  assert(/<link rel="stylesheet" href="app\.css\?v=\d{8}_\d+">/.test(indexHtml), 'app.css 버전 쿼리');
+  assert(/<script src="app\.js\?v=\d{8}_\d+"><\/script>/.test(indexHtml), 'app.js 버전 쿼리');
+});
+
+/* =====================================================================
+   25. 내 대여 관리 — 현 상태 열 · 대여 중 건수 즉시 반영
+   ===================================================================== */
+console.log('\n[25] 내 대여 관리 — 현 상태 열 · 대여 중 건수 즉시 반영');
+test('내 대여 관리 — 마지막 열은 기존 그대로 할 일 · 따로 만든 상태 열/버튼 없음', () => {
+  assert(appJs.includes('<th>연장</th><th>할 일</th>'), '마지막 열 할 일');
+  assert(!appJs.includes('<th>현 상태</th>'), '현 상태 열 없음');
+  assert(!appJs.includes(">현 상태<"), '현 상태 버튼/라벨 없음');
+  assert(appJs.includes('<th>수량</th><th>상태</th>'), '기존 상태 열은 그대로');
+});
+
+test('상태 변경 뒤 대여 중 건수·현 위치·목록을 한 번에 새로 읽음', () => {
+  const chunk = appJs.slice(appJs.indexOf('async function refreshAfterLoanChange()'), appJs.indexOf('/** 대여 중 보기 열기'));
+  assert(chunk.length > 0, '공통 새로고침 함수');
+  for (const target of ['loadLoans()', 'loadGames()', 'loadNeeds()', 'loadRentals()', 'loadWeek(state.weekDate)']) {
+    assert(chunk.includes(target), '새로고침 대상: ' + target);
+  }
+  assert(chunk.includes("api('bootstrap')"), 'bootstrap 다시 읽기');
+  assert(chunk.includes('state.loans.activeCount = Number(b.stats.activeLoans) || 0'), '대여 중 건수 갱신');
+  assert(chunk.includes('paintLoans()'), '📦 대여 중 버튼 다시 그리기');
+  assert(chunk.includes('updateGamesTable()'), '📍 현 위치 표 다시 그리기');
+});
+
+test('받았어요·반납했어요·연장·취소가 모두 공통 새로고침을 부름', () => {
+  const blocks = {
+    '받았어요/취소': appJs.slice(appJs.indexOf("if (action === 'alloc-activate'"), appJs.indexOf("if (action === 'alloc-return')")),
+    '이번 주 전달/수령': appJs.slice(appJs.indexOf("if (action === 'week-activate')"), appJs.indexOf("if (action === 'week-return')")),
+    '반납했어요': appJs.slice(appJs.indexOf("if (form.id === 'returnForm')"), appJs.indexOf("if (form.id === 'noteEditForm')")),
+    '연장': appJs.slice(appJs.indexOf("if (form.id === 'extendForm')"), appJs.indexOf('/* 후보를 다시 그리는'))
+  };
+  for (const [name, block] of Object.entries(blocks)) {
+    assert(block.includes('refreshAfterLoanChange()'), name + ' — 새로고침');
+  }
+});
+
+test('첫 탭으로 돌아오면 항상 대여 중 건수·표를 새로 읽음', () => {
+  assert(appJs.includes("else if (tab === 'holds') { loadLoans(); loadGames(); }"), '탭 전환 때 캐시만 쓰지 않음');
+  assert(!appJs.includes("else if (tab === 'holds') { loadLoans(); if (!state.games.items.length) loadGames(); }"), '예전 캐시 조건 없음');
+});
+
+/* 실제 데이터로 — 받았어요 · 반납했어요 순간에 bootstrap · loans · 현 위치가 함께 바뀌는지 */
+const rtGame = await call(gamesApi, 'POST', { token: tokens[3], body: { name: '테스트 실시간갱신', category: '수학', qty: 2 } });
+const rtGameId = rtGame.data.game.id;
+const rtNeed = await call(needsApi, 'POST', { token: tokens[1], body: { gameId: rtGameId, qty: 1, useDate: addDays(TODAY, 3) } });
+const rtAlloc = await call(allocateApi, 'POST', {
+  token: tokens[1], params: { id: String(rtNeed.data.need.id) },
+  body: { picks: [{ memberId: 3, qty: 1 }] }
+});
+const rtAllocId = rtAlloc.data.need.allocations.find(a => !a.isSelf).id;
+const bootReserved = await call(bootstrapApi, 'GET', { token: tokens[1] });
+test('대여 요청 상태 — bootstrap 이 대여 요청으로 셈', () => {
+  assertEqual(rtAlloc.status, 200);
+  assert(bootReserved.data.stats.reservedLoans >= 1, '대여 요청 1건 이상');
+});
+
+const actLive = await call(allocationApi, 'PATCH', { token: tokens[1], params: { id: String(rtAllocId) }, body: { action: 'activate' } });
+const bootActive = await call(bootstrapApi, 'GET', { token: tokens[1] });
+const loansActive = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
+const rtWhereActive = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 실시간갱신') });
+test('받았어요 → 대여 중 +1 · 대여 요청 -1 (bootstrap 즉시)', () => {
+  assertEqual(actLive.status, 200);
+  assertEqual(bootActive.data.stats.activeLoans, bootReserved.data.stats.activeLoans + 1);
+  assertEqual(bootActive.data.stats.reservedLoans, bootReserved.data.stats.reservedLoans - 1);
+});
+test('같은 순간 loans 목록 · 現 위치에도 반영', () => {
+  assertEqual(loansActive.data.count, bootActive.data.stats.activeLoans);
+  assert(loansActive.data.loans.some(l => l.id === rtAllocId && l.state === 'active'), '대여 중 목록');
+  const item = rtWhereActive.data.games.find(g => g.id === rtGameId);
+  assert(item, '게임 행');
+  assertEqual((item.whereabouts || []).length, 1, '현 위치 한 줄');
+  assertEqual(item.whereabouts[0].state, 'active');
+  assertEqual(item.whereabouts[0].holderName, '강신미');
+});
+
+const rtWhereActiveRow = rtWhereActive.data.games.find(g => g.id === rtGameId).whereabouts[0];
+test('현 위치 시각 — 받았어요를 누른 순간(MM/DD HH:MM)', () => {
+  assert(/^\d{2}\/\d{2} \d{2}:\d{2}$/.test(rtWhereActiveRow.changedKst), 'KST 스탬프: ' + rtWhereActiveRow.changedKst);
+  const age = Date.now() - new Date(rtWhereActiveRow.changed).getTime();
+  assert(age >= 0 && age < 60000, '방금 시각 (' + age + 'ms)');
+  const loan = loansActive.data.loans.find(l => l.id === rtAllocId);
+  assertEqual(loan.changedKst, rtWhereActiveRow.changedKst, '대여 중 패널도 같은 변경 시각');
+  assert(appJs.includes("'변경 ' + (w.changedKst || w.whenKst)"), '현 위치 줄에 변경 시각');
+  assert(appJs.includes("(active ? '변경 ' : '신청 ') + esc(l.changedKst || l.whenKst"), '대여 중 내역에도 변경 시각');
+});
+
+await new Promise(r => setTimeout(r, 20));
+const RT_LATER = addDays(addDays(TODAY, 3), 21);
+const rtExtend = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(rtAllocId) }, body: { action: 'extend', dueDate: RT_LATER }
+});
+const rtWhereExt = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 실시간갱신') });
+test('연장을 누르면 현 위치 시각도 연장 시각으로 바뀜', () => {
+  assertEqual(rtExtend.status, 200);
+  const w = rtWhereExt.data.games.find(g => g.id === rtGameId).whereabouts[0];
+  assert(w, '현 위치 유지');
+  assert(w.changed > rtWhereActiveRow.changed, '더 최근 시각 — ' + w.changed + ' > ' + rtWhereActiveRow.changed);
+  assert(/^\d{2}\/\d{2} \d{2}:\d{2}$/.test(w.changedKst), 'KST 스탬프');
+  assertEqual(w.dueDate, RT_LATER, '늘어난 반납 예정일');
+  assertEqual(w.when, rtWhereActiveRow.when, '처음 받은 시각은 그대로');
+});
+
+const retLive = await call(allocationApi, 'PATCH', { token: tokens[1], params: { id: String(rtAllocId) }, body: { action: 'return' } });
+const bootReturned = await call(bootstrapApi, 'GET', { token: tokens[1] });
+const rtWhereReturned = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?q=' + encodeURIComponent('테스트 실시간갱신') });
+test('반납했어요 → 대여 중 -1 · 현 위치 사라짐', () => {
+  assertEqual(retLive.status, 200);
+  assertEqual(bootReturned.data.stats.activeLoans, bootActive.data.stats.activeLoans - 1);
+  const item = rtWhereReturned.data.games.find(g => g.id === rtGameId);
+  assertEqual((item.whereabouts || []).length, 0, '현 위치 없음');
+});
+
 /* ---------------- 결과 ---------------- */
 console.log('\n' + '─'.repeat(56));
 if (failures.length) {

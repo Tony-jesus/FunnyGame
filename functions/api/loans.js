@@ -11,7 +11,7 @@
  *     { ok, count, reservedCount, totals: { loans, reserved, qty, games, holders }, loans: [...] }
  *     loans[i] = { id, gameId, gameName, category, qty, state, stateLabel, extended, extendedCount,
  *                  ownerId, ownerName, holderId, holderName, relation,
- *                  useDate, dueDate, whenKst, appliedAtKst, overdue, ownerNote }
+ *                  useDate, dueDate, whenKst, changedKst, appliedAtKst, overdue, ownerNote }
  */
 import { openDb } from '../_lib/db.js';
 import { requireMember } from '../_lib/session.js';
@@ -61,6 +61,8 @@ export async function onRequestGet(context) {
     const when = active
       ? (r.activated_at || r.updated_at || r.created_at)
       : (r.need_created_at || r.created_at);
+    // 마지막 상태 변경 시각 — 받았어요 · 연장 · 전달 완료 버튼을 누른 시점
+    const changed = r.updated_at || r.activated_at || r.created_at;
     return {
       id: Number(r.id),
       needId: Number(r.need_id),
@@ -83,6 +85,8 @@ export async function onRequestGet(context) {
       dueDate: r.due_date || null,
       when: when || null,
       whenKst: kstStamp(when),
+      changed: changed || null,
+      changedKst: kstStamp(changed),
       appliedAtKst: kstStamp(r.need_created_at || r.created_at),
       overdue: !!(r.due_date && r.due_date < today),
       ownerNote: r.owner_note || ''

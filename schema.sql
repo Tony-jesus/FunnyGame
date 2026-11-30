@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS allocations (
   extended_count INTEGER NOT NULL DEFAULT 0,
   memo TEXT,
   returned_at TEXT,
+  activated_at TEXT,                    -- 실제로 건네받아 '대여 중'이 된 시각(UTC ISO)
   created_at TEXT NOT NULL,
   updated_at TEXT
 );

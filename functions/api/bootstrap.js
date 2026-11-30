@@ -45,6 +45,21 @@ export async function onRequestGet(context) {
     `SELECT COUNT(*) AS n FROM needs WHERE member_id = ? AND status = 'open'`
   ).bind(me.id).first() : null;
 
+  // 상단 '📦 현재 대여 중 N건' 버튼용 — 전체 멤버 기준 지금 나가 있는 대여 건수
+  const loanRows = await db.prepare(
+    `SELECT CASE WHEN a.state = 'active' THEN 'active' ELSE 'reserved' END AS kind, COUNT(*) AS n
+       FROM allocations a JOIN needs n ON n.id = a.need_id
+      WHERE a.state IN ('reserved', 'active')
+        AND n.status <> 'cancelled'
+        AND n.member_id <> a.provider_member_id
+      GROUP BY kind`
+  ).all();
+  const loanCounts = { active: 0, reserved: 0 };
+  for (const row of loanRows.results || []) {
+    if (row.kind === 'active') loanCounts.active = Number(row.n) || 0;
+    else loanCounts.reserved = Number(row.n) || 0;
+  }
+
   const changed = await db.prepare("SELECT value FROM settings WHERE key = 'entry_code_changed_at'").first();
 
   return json({
@@ -57,7 +72,9 @@ export async function onRequestGet(context) {
       etc: Number(totals.etc) || 0,
       totalQty: Number(totals.totalQty) || 0,
       memberTotals,
-      openNeeds: openNeeds ? Number(openNeeds.n) : 0
+      openNeeds: openNeeds ? Number(openNeeds.n) : 0,
+      activeLoans: loanCounts.active,
+      reservedLoans: loanCounts.reserved
     },
     categories: (catRows.results || []).map(r => ({ name: r.name, count: Number(r.count) })),
     customEntryCode: !!changed

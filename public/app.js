@@ -12,10 +12,11 @@ const state = {
   stats: null,
   categories: [],
   tab: 'holds',
-  games: { items: [], total: 0, offset: 0, limit: 40, q: '', category: '전체', kind: 'all', mine: false, addedOnly: false, date: '' },
+  games: { items: [], total: 0, offset: 0, limit: 40, q: '', category: '전체', kind: 'all', mine: false, addedOnly: false, date: '', loan: '' },
   needs: [],
   needsView: 'mine',
   holdsView: 'table',
+  loans: { open: false, loaded: false, items: [], activeCount: 0, reservedCount: 0, totals: null },
   board: { from: '', to: '', range: 'all', status: 'all', memberId: 0, data: null },
   week: null,
   weekDate: todayISO(),
@@ -232,6 +233,8 @@ async function boot() {
     state.members = data.members || [];
     state.stats = data.stats;
     state.categories = data.categories || [];
+    state.loans.activeCount = Number((data.stats && data.stats.activeLoans) || 0);
+    state.loans.reservedCount = Number((data.stats && data.stats.reservedLoans) || 0);
     if (!state.me) { showMemberSelect(); return; }
     showApp();
   } catch (err) {
@@ -272,6 +275,7 @@ function setTab(tab) {
   if (!TAB_TITLES[tab]) tab = 'holds';
   state.tab = tab;
   state.holdsView = (tab === 'holds' && sub === 'needs') ? 'needs' : 'table';
+  resetLoansView();
   closeMeMenu();
   const hash = (tab === 'holds' && state.holdsView === 'needs') ? '#needs' : '#' + tab;
   if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
@@ -283,6 +287,7 @@ function setTab(tab) {
 function showHoldsView(view) {
   state.tab = 'holds';
   state.holdsView = view;
+  resetLoansView();
   closeMeMenu();
   const hash = view === 'needs' ? '#needs' : '#holds';
   if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
@@ -296,7 +301,7 @@ function loadTabData(tab) {
   if (!state.me) return;
   if (tab === 'holds' && state.holdsView === 'needs') loadNeeds();
   else if (tab === 'holds' && state.holdsView === 'board') loadBoard();
-  else if (tab === 'holds' && !state.games.items.length) loadGames();
+  else if (tab === 'holds') { loadLoans(); if (!state.games.items.length) loadGames(); }
   if (tab === 'week') loadWeek(state.weekDate);
   if (tab === 'rentals') loadRentals();
   if (tab === 'history') loadHistory(state.history.year, state.history.month);
@@ -332,6 +337,8 @@ function renderHolds(main) {
       '<svg class="ico" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5Zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"/></svg>' +
       '<input id="gameSearch" type="search" placeholder="게임 이름 · 주제로 검색 (예: 서펜티나, 수학)" value="' + esc(g.q) + '" aria-label="게임 검색">' +
     '</div></div>' +
+    '<div class="loan-bar" id="loanBar">' + loansTabHtml() + '</div>' +
+    '<div id="loanPanel">' + loanPanelHtml() + '</div>' +
     '<div class="chips" id="catChips">' + categoryChips() + '</div>' +
     '<div class="toolbar">' +
       '<div class="toolbar-left">' +
@@ -347,6 +354,7 @@ function renderHolds(main) {
         '</select>' +
       '</div>' +
     '</div>' +
+    '<div id="loanHint">' + loanHintHtml() + '</div>' +
     '<div class="table-wrap"><table class="grid"><thead><tr>' +
       '<th class="name">게임</th>' +
       activeMembers().map(m => '<th class="' + (m.id === state.me.id ? 'mine' : '') + '"><span class="mhead"><i class="dot" style="background:' + esc(m.color) + '"></i>' + esc(m.shortName || m.name) + '</span></th>').join('') +
@@ -354,6 +362,136 @@ function renderHolds(main) {
     '</tr></thead><tbody id="gamesTbody">' + gamesRows() + '</tbody></table></div>' +
     '<div class="pager" id="gamesPager">' + gamesPager() + '</div>';
   bindHoldsInputs();
+}
+
+/* =====================================================================
+   📦 현재 대여 중 N건 — 누구에게서 누구에게 있는지 한눈에
+   ===================================================================== */
+/** 주제 분류 칩 바로 위의 큰 버튼 (0건일 때도 0건으로) */
+function loansTabHtml() {
+  const l = state.loans;
+  const n = Number(l.activeCount) || 0;
+  const r = Number(l.reservedCount) || 0;
+  return '<button class="loan-tab' + (l.open ? ' open' : '') + '" data-action="toggle-loans" aria-expanded="' + (l.open ? 'true' : 'false') + '" ' +
+      'title="지금 누구에게 있는지 한눈에 보기">' +
+    '📦 현재 대여 중 <span class="loan-tab-num">' + n + '건</span>' +
+    (r ? '<span class="loan-tab-sub">대여 요청 ' + r + '건</span>' : '') +
+    '<span class="loan-tab-hint">' + (l.open ? '누르면 전체 보기로 돌아갑니다' : '누구에게서 누구에게 있는지 한눈에') + '</span>' +
+  '</button>';
+}
+
+/** 펼쳤을 때의 대여 중 내역 — 게임명 · 소유자 → 대여자 · 일시 · 반납일 · 상태 */
+function loanPanelHtml() {
+  const l = state.loans;
+  if (!l.open) return '';
+  if (!l.loaded) return '<div class="loan-panel"><div class="loan-empty">현재 대여 중 내역을 불러오는 중…</div></div>';
+  const act = (l.items || []).filter(i => i.state === 'active');
+  const res = (l.items || []).filter(i => i.state === 'reserved');
+  const t = l.totals || {};
+  const head = '<div class="loan-panel-head">' +
+    '<div class="loan-summary"><b>📦 현재 대여 중 ' + (Number(t.loans) || 0) + '건</b>' +
+      '<span>게임 ' + (Number(t.games) || 0) + '종 · 수량 ' + (Number(t.qty) || 0) + '개 · 빌려 간 사람 ' + (Number(t.holders) || 0) + '명</span>' +
+      (t.reserved ? '<span class="loan-summary-res">+ 대여 요청 ' + t.reserved + '건(아직 전달 전)</span>' : '') +
+    '</div>' +
+    '<span class="loan-panel-acts"><button class="btn small tonal" data-action="toggle-loans">← 전체 보기로 돌아가기</button></span>' +
+  '</div>';
+  let body = '';
+  if (!act.length) {
+    body += '<div class="loan-empty">지금 대여 중인 게임이 없습니다. (0건)</div>';
+  } else {
+    body += '<div class="loan-list">' + act.map(loanRowHtml).join('') + '</div>';
+  }
+  if (res.length) {
+    body += '<div class="loan-sub-head">아직 전달 전 · 대여 요청 ' + res.length + '건</div>' +
+      '<div class="loan-list">' + res.map(loanRowHtml).join('') + '</div>';
+  }
+  return '<div class="loan-panel">' + head + body + '</div>';
+}
+
+function loanRowHtml(l) {
+  const active = l.state === 'active';
+  const flow = '<span class="loan-flow">' +
+      '<span class="loan-who">' + avatar(l.ownerId) + '<b>' + esc(l.ownerName) + ' 님 소유</b></span>' +
+      '<span class="loan-arrow">→</span>' +
+      '<span class="loan-who">' + avatar(l.holderId) + '<b>' + esc(l.holderName) + ' 님' + (active ? ' 대여 중' : ' 대여 요청') + '</b></span>' +
+    '</span>';
+  const meta = '<span class="loan-meta">' +
+      '<span class="loan-qty">' + (Number(l.qty) || 0) + '개</span>' +
+      '<span>' + (active ? '대여 ' : '신청 ') + esc(l.whenKst || '-') + '</span>' +
+      '<span class="loan-due' + (l.overdue ? ' overdue' : '') + '">반납 ' + (l.dueDate ? fmtShort(l.dueDate) : '미정') + '</span>' +
+    '</span>';
+  const mine = l.relation === 'lent' ? '<span class="badge rental">내가 빌려준 것</span>'
+    : l.relation === 'borrowed' ? '<span class="badge self">내가 빌린 것</span>' : '';
+  const badges = '<span class="loan-badges">' + badge(active ? 'active' : 'reserved') +
+    (l.extended ? '<span class="badge warn">연장 ' + (Number(l.extendedCount) || 1) + '회</span>' : '') +
+    (l.overdue ? badge('overdue') : '') + mine + '</span>';
+  const note = l.ownerNote ? '<span class="loan-note">⚠ ' + esc(l.ownerNote) + '</span>' : '';
+  return '<div class="loan-row' + (active ? ' active' : '') + (l.relation === 'lent' ? ' lent' : (l.relation === 'borrowed' ? ' borrowed' : '')) + '">' +
+    '<span class="loan-game"><b>' + esc(l.gameName) + '</b>' +
+      (l.category ? '<small>' + esc(l.category) + '</small>' : '') + note + '</span>' +
+    flow + meta + badges +
+  '</div>';
+}
+
+/** 대여 중 보기일 때 표 위에 붙는 안내 줄 */
+function loanHintHtml() {
+  if (!state.loans.open) return '';
+  return '<div class="loan-filter-hint">📦 아래 표는 <b>현재 대여 중인 게임만</b> 보여 줍니다. ' +
+    '<button class="btn xs text" data-action="toggle-loans">전체 보기로 돌아가기</button></div>';
+}
+
+function paintLoans() {
+  const bar = $('#loanBar');
+  if (bar) bar.innerHTML = loansTabHtml();
+  const panel = $('#loanPanel');
+  if (panel) panel.innerHTML = loanPanelHtml();
+  const hint = $('#loanHint');
+  if (hint) hint.innerHTML = loanHintHtml();
+}
+
+async function loadLoans() {
+  if (!state.me) return;
+  try {
+    const data = await api('loans');
+    state.loans.items = data.loans || [];
+    state.loans.activeCount = Number(data.count) || 0;
+    state.loans.reservedCount = Number(data.reservedCount) || 0;
+    state.loans.totals = data.totals || null;
+    state.loans.loaded = true;
+    paintLoans();
+  } catch (err) {
+    console.warn(err);
+  }
+}
+
+/** 대여 중 보기 열기 — 아래 표도 대여 중인 게임만 추려 보여 줍니다. */
+function openLoans() {
+  state.loans.open = true;
+  state.games.loan = 'active';
+  state.games.offset = 0;
+  paintLoans();
+  loadLoans();
+  loadGames();
+}
+
+/** 전체 보기로 복귀 — 버튼을 다시 누르거나 [전체 보기로 돌아가기] */
+function closeLoans() {
+  state.loans.open = false;
+  state.games.loan = '';
+  state.games.offset = 0;
+  paintLoans();
+  loadGames();
+}
+
+function toggleLoans() {
+  if (state.loans.open) closeLoans();
+  else openLoans();
+}
+
+/** 다른 화면으로 이동할 때 대여 중 보기·표 필터를 함께 닫습니다. */
+function resetLoansView() {
+  state.loans.open = false;
+  state.games.loan = '';
 }
 
 /** 보유 현황 오른쪽 위 액션 — 필요 신청 · 매칭 · 전체 멤버 신청 현황(보유 표 보기) · + 게임 추가 */
@@ -541,13 +679,18 @@ async function loadGames(extra) {
   });
   if (g.mine) params.set('mine', '1');
   if (g.addedOnly) params.set('origin', 'user');
+  if (g.loan) params.set('loan', g.loan);
   try {
     const data = await api('games?' + params.toString());
     state.games.items = data.games || [];
     state.games.total = data.total || 0;
     state.games.date = data.date;
     if (data.categories) state.categories = data.categories;
-    if (state.tab === 'holds') updateGamesTable();
+    if (state.tab === 'holds') {
+      updateGamesTable();
+      const bar = $('#loanBar');
+      if (bar) bar.innerHTML = loansTabHtml();
+    }
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -1617,6 +1760,7 @@ document.addEventListener('click', async (ev) => {
     showHoldsView('table');
     return;
   }
+  if (action === 'toggle-loans') { toggleLoans(); return; }
   if (action === 'board-refresh') { loadBoard(); return; }
   if (action === 'board-range') {
     state.board.range = el.dataset.range || 'all';
@@ -1651,6 +1795,7 @@ document.addEventListener('click', async (ev) => {
       const b = await api('bootstrap');
       state.me = b.me; state.members = b.members; state.stats = b.stats; state.categories = b.categories;
       state.games.items = []; state.needs = []; state.week = null; state.history.data = null; state.rentals = [];
+      resetLoansView(); state.loans.loaded = false; state.loans.items = []; state.loans.totals = null;
       showApp();
       toast(data.member.name + '님으로 전환했습니다.');
     } catch (err) { toast(err.message, 'error'); }

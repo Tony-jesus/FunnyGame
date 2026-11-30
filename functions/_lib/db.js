@@ -86,6 +86,7 @@ export const SCHEMA_SQL = [
      extended_count INTEGER NOT NULL DEFAULT 0,
      memo TEXT,
      returned_at TEXT,
+     activated_at TEXT,
      created_at TEXT NOT NULL,
      updated_at TEXT
    )`,
@@ -150,6 +151,13 @@ export async function ensureSchema(db) {
         const unknown = await db.prepare("SELECT COUNT(*) AS n FROM games WHERE origin IS NULL OR origin = ''").first();
         if (unknown && Number(unknown.n) > 0) await db.prepare(gameBackfill).run();
       }
+    }
+
+    const allocCols = await tableColumns(db, 'allocations');
+    if (allocCols) {
+      if (!allocCols.has('activated_at')) await db.prepare('ALTER TABLE allocations ADD COLUMN activated_at TEXT').run();
+      // 이미 대여 중인 건은 마지막으로 바뀐 시각을 '건네받은 시각'으로 채워 둡니다.
+      await db.prepare("UPDATE allocations SET activated_at = COALESCE(activated_at, updated_at, created_at) WHERE state = 'active' AND activated_at IS NULL").run();
     }
 
     const holdCols = await tableColumns(db, 'holdings');

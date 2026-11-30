@@ -172,6 +172,71 @@ a { color: var(--blue); text-decoration: none; }
 .chip .count { color: var(--muted); font-size: 11.5px; }
 .chip.active .count { color: #4a86d8; }
 
+/* ---------- 📦 현재 대여 중 N건 (주제 분류 칩 바로 위) ---------- */
+.loan-bar { display: flex; margin: 0 0 14px; }
+.loan-tab {
+  display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 11px 18px; border-radius: 14px; cursor: pointer;
+  border: 1px solid #a8dab5; background: #e6f4ea; color: #137333;
+  font: inherit; font-size: 15px; font-weight: 500; line-height: 1.2;
+  box-shadow: 0 1px 2px rgba(60, 64, 67, .12);
+}
+.loan-tab:hover { background: #d7efe0; box-shadow: 0 2px 6px rgba(60, 64, 67, .16); }
+.loan-tab.open { background: #137333; border-color: #0f5c28; color: #fff; }
+.loan-tab.open .loan-tab-hint { color: #d7efe0; }
+.loan-tab.open .loan-tab-sub { background: #fff; color: #137333; }
+.loan-tab-num { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.loan-tab-sub {
+  font-size: 11.5px; font-weight: 500; padding: 2px 8px; border-radius: 10px;
+  background: #fff; color: #b06000; border: 1px solid #f6df9c;
+}
+.loan-tab-hint { font-size: 11.5px; font-weight: 400; color: #5f6368; }
+
+.loan-panel {
+  border: 1px solid #a8dab5; background: #f7fcf9; border-radius: 16px;
+  padding: 14px 16px; margin: 0 0 16px;
+}
+.loan-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.loan-summary { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: #3c4043; }
+.loan-summary b { font-size: 15px; font-weight: 600; color: #137333; }
+.loan-summary-res { color: #b06000; }
+.loan-list { display: flex; flex-direction: column; gap: 8px; }
+.loan-row {
+  display: grid; grid-template-columns: minmax(150px, 1.1fr) minmax(240px, 1.5fr) minmax(170px, 1fr) auto;
+  gap: 10px; align-items: center;
+  background: #fff; border: 1px solid #d5ead9; border-left: 3px solid #9aa0a6; border-radius: 12px;
+  padding: 9px 12px;
+}
+.loan-row.active { border-left-color: #137333; }
+.loan-row.borrowed { border-left-color: #1a73e8; }
+.loan-row.lent { border-left-color: #8430ce; }
+.loan-game { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.loan-game b { font-size: 14px; font-weight: 500; color: var(--ink); }
+.loan-game small { font-size: 11.5px; color: var(--muted); }
+.loan-note { font-size: 11.5px; color: #a50e0e; }
+.loan-flow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.loan-who { display: inline-flex; align-items: center; gap: 5px; }
+.loan-who b { font-weight: 500; color: var(--ink); }
+.loan-who .avatar { width: 22px; height: 22px; font-size: 11px; }
+.loan-arrow { color: #137333; font-weight: 700; }
+.loan-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #3c4043; font-variant-numeric: tabular-nums; }
+.loan-qty { font-weight: 600; color: var(--ink); }
+.loan-due.overdue { color: #c5221f; font-weight: 600; }
+.loan-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+.loan-empty { font-size: 12.5px; color: #5f6368; padding: 6px 2px; }
+.loan-sub-head { margin: 14px 0 8px; font-size: 12px; font-weight: 500; color: #b06000; }
+.loan-filter-hint {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: #e6f4ea; border: 1px solid #a8dab5; color: #137333;
+  border-radius: 10px; padding: 8px 12px; margin: 0 0 10px; font-size: 12.5px;
+}
+.loan-filter-hint b { font-weight: 600; }
+@media (max-width: 820px) {
+  .loan-row { grid-template-columns: 1fr; gap: 6px; }
+  .loan-badges { justify-content: flex-start; }
+  .loan-tab { width: 100%; justify-content: flex-start; }
+}
+
 /* ---------- 카드 ---------- */
 .card { background: #fff; border: 1px solid var(--line); border-radius: var(--r-card); padding: 18px; }
 .card + .card { margin-top: 16px; }

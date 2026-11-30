@@ -60,7 +60,7 @@ export async function onRequestPatch(context) {
 
   if (action === 'activate') {
     if (row.state !== 'reserved') return fail('아직 받기 전인 건만 대여 중으로 바꿀 수 있습니다.', 409, { state: row.state });
-    await db.prepare("UPDATE allocations SET state = 'active', updated_at = ? WHERE id = ?").bind(now, id).run();
+    await db.prepare("UPDATE allocations SET state = 'active', activated_at = COALESCE(activated_at, ?), updated_at = ? WHERE id = ?").bind(now, now, id).run();
     return json({ ok: true, allocation: await getAllocation(db, id) });
   }
 

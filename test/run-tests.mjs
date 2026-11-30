@@ -32,6 +32,7 @@ import * as gameNoteApi from '../functions/api/game-notes/[id].js';
 import * as needsBoardApi from '../functions/api/needs/board.js';
 import * as repeatApi from '../functions/api/needs/[id]/repeat.js';
 import * as movesApi from '../functions/api/games/[id]/moves.js';
+import * as loansApi from '../functions/api/loans.js';
 import { openDb } from '../functions/_lib/db.js';
 
 /* ---------------- 테스트 도구 ---------------- */
@@ -1724,6 +1725,162 @@ test('현 위치 목록에 본인↔본인 건 없음', () => {
   assertEqual(whereList3.length, 2);
 });
 
+/* =====================================================================
+   23. 📦 현재 대여 중 N건 — 현황 탭 버튼 · 누구에게서 누구에게
+   ===================================================================== */
+console.log('\n[23] 📦 현재 대여 중 현황 탭 버튼');
+
+// 지금 DB에 실제로 나가 있는 대여 건(본인↔본인 제외)을 기준으로 기대값을 만듭니다.
+const activeRows = await sql(
+  `SELECT a.id, a.qty, a.due_date, a.extended_count, g.name AS game_name,
+          om.name AS owner_name, hm.name AS holder_name, n.use_date
+     FROM allocations a
+     JOIN needs n ON n.id = a.need_id
+     JOIN games g ON g.id = n.game_id
+     JOIN members om ON om.id = a.provider_member_id
+     JOIN members hm ON hm.id = n.member_id
+    WHERE a.state = 'active' AND n.status <> 'cancelled' AND n.member_id <> a.provider_member_id`
+);
+const reservedRows = await sql(
+  `SELECT a.id FROM allocations a JOIN needs n ON n.id = a.need_id
+    WHERE a.state = 'reserved' AND n.status <> 'cancelled' AND n.member_id <> a.provider_member_id`
+);
+const loansRes = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans' });
+const loansData = loansRes.data;
+test('현재 대여 중 API — 건수 · 수량 · 게임 종류 집계', () => {
+  assertEqual(loansRes.status, 200);
+  assertEqual(loansData.count, activeRows.length, '대여 중 건수');
+  assertEqual(loansData.reservedCount, reservedRows.length, '대여 요청 건수');
+  assertEqual(loansData.totals.loans, activeRows.length);
+  assertEqual(loansData.totals.qty, activeRows.reduce((s, r) => s + Number(r.qty), 0), '대여 중 수량 합');
+  assertEqual(loansData.totals.games, new Set(activeRows.map(r => r.game_name)).size, '게임 종류');
+  assertEqual(loansData.loans.length, activeRows.length + reservedRows.length, '목록 길이');
+});
+test('대여 중 내역 — 소유자 → 대여자 · 일시 · 반납 예정일 · 상태', () => {
+  const item = loansData.loans.find(l => l.gameName === '테스트 전달게임' && l.state === 'active');
+  assert(item, '전달게임 대여 중 건');
+  const db = activeRows.find(r => r.game_name === '테스트 전달게임');
+  assertEqual(item.ownerName, '강신미', '원소유자');
+  assertEqual(item.holderName, '윤정연', '대여자');
+  assertEqual(item.qty, 1, '수량');
+  assertEqual(item.stateLabel, '대여 중');
+  assertEqual(item.dueDate, db.due_date, '반납 예정일');
+  assert(/^\d{2}\/\d{2} \d{2}:\d{2}$/.test(item.whenKst), '대여 일시 MM/DD HH:MM: ' + item.whenKst);
+  assert(/^\d{2}\/\d{2} \d{2}:\d{2}$/.test(item.appliedAtKst), '신청 일시: ' + item.appliedAtKst);
+  assertEqual(item.relation, 'lent', '강신미 기준 = 내가 빌려준 것');
+});
+test('대여 요청(reserved)도 구분해 표시', () => {
+  const reserved = loansData.loans.filter(l => l.state === 'reserved');
+  assert(reserved.length === reservedRows.length, '대여 요청 건수');
+  const one = reserved.find(l => l.gameName === '테스트 전달게임');
+  assert(one, '전달게임 대여 요청');
+  assertEqual(one.holderName, '이민아');
+  assertEqual(one.stateLabel, '대여 요청');
+  assert(/^\d{2}\/\d{2} \d{2}:\d{2}$/.test(one.appliedAtKst), '신청 일시: ' + one.appliedAtKst);
+});
+const onlyActiveRes = await call(loansApi, 'GET', { token: tokens[1], path: '/api/loans?state=active' });
+test('?state=active — 대여 중만', () => {
+  assertEqual(onlyActiveRes.data.loans.length, activeRows.length);
+  assert(onlyActiveRes.data.loans.every(l => l.state === 'active'), '전부 active');
+});
+
+// 연장한 건은 '연장' 으로 구분해 보입니다.
+const handoverActiveRow = activeRows.find(r => r.game_name === '테스트 전달게임');
+const extendLoan = await call(allocationApi, 'PATCH', {
+  token: tokens[1], params: { id: String(handoverActiveRow.id) }, body: { action: 'extend', dueDate: addDays(handoverActiveRow.due_date || TODAY, 3) }
+});
+test('대여 중 건 연장 — 연장 횟수 기록', () => {
+  assertEqual(extendLoan.status, 200);
+  assertEqual(extendLoan.data.allocation.extended_count >= 1, true);
+});
+const loansAfterExtend = await call(loansApi, 'GET', { token: tokens[2], path: '/api/loans?state=active' });
+const extendedItem = loansAfterExtend.data.loans.find(l => l.gameName === '테스트 전달게임');
+test('연장한 건은 extended · extendedCount 로 표시 (연장 배지)', () => {
+  assert(extendedItem, '연장 건');
+  assertEqual(extendedItem.extended, true);
+  assert(extendedItem.extendedCount >= 1, '연장 횟수');
+  assertEqual(extendedItem.relation, 'borrowed', '윤정연 기준 = 내가 빌린 것');
+  assertEqual(extendedItem.dueDate, addDays(handoverActiveRow.due_date || TODAY, 3));
+});
+
+// 다른 멤버도 같은 전체 현황을 봅니다.
+const loansOther = await call(loansApi, 'GET', { token: tokens[5], path: '/api/loans' });
+test('다른 멤버에게도 같은 전체 대여 현황', () => {
+  assertEqual(loansOther.data.count, loansData.count);
+  assertEqual(loansOther.data.totals.qty, loansData.totals.qty);
+});
+
+// 아래 표 — 대여 중인 게임만 추리기
+const loanGames = await call(gamesApi, 'GET', { token: tokens[1], path: '/api/games?loan=active&limit=200' });
+test('표 필터(loan=active) — 대여 중인 게임만', () => {
+  assert(loanGames.data.total >= 1, '대여 중 게임 수');
+  const names = loanGames.data.games.map(g => g.name);
+  assert(names.includes('테스트 전달게임'), '대여 중 게임 포함');
+  assert(!loanGames.data.games.some(g => g.name === '테스트 기본소유자'), '대여 없는 게임 제외');
+  assert(loanGames.data.total < 603, '전체보다 적음');
+  const expectedGames = new Set(activeRows.map(r => r.game_name));
+  assert(loanGames.data.games.every(g => expectedGames.has(g.name)), '전부 대여 중 게임');
+});
+
+// 0건일 때도 0건으로 — 새 DB에서는 대여가 하나도 없습니다.
+const emptyDb = createMockD1();
+const emptyEnv = { DB: emptyDb };
+const emptyEnter = await call(enterApi, 'POST', { env: emptyEnv, body: { code: '1234', memberId: 1 } });
+const emptyLoans = await call(loansApi, 'GET', { env: emptyEnv, token: emptyEnter.data.token, path: '/api/loans' });
+test('대여가 0건이면 count 0 · 빈 목록', () => {
+  assertEqual(emptyLoans.data.count, 0);
+  assertEqual(emptyLoans.data.reservedCount, 0);
+  assertEqual(emptyLoans.data.loans.length, 0);
+  assertEqual(emptyLoans.data.totals.qty, 0);
+});
+const emptyBootstrap = await call(bootstrapApi, 'GET', { env: emptyEnv, token: emptyEnter.data.token });
+test('입장 직후 통계에도 대여 중 건수(0건 포함)', () => {
+  assertEqual(emptyBootstrap.data.stats.activeLoans, 0);
+  assertEqual(emptyBootstrap.data.stats.reservedLoans, 0);
+});
+
+/* --- 화면 파일 — 버튼 위치와 문구 */
+const allocCols = (await sql('PRAGMA table_info(allocations)')).map(r => r.name);
+const schemaSql = fs.readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+const allocateJs = fs.readFileSync(new URL('../functions/api/allocations/[id].js', import.meta.url), 'utf8');
+const activateBranch = allocateJs.slice(allocateJs.indexOf("if (action === 'activate')"), allocateJs.indexOf("if (action === 'return')"));
+test('주제 분류 칩 바로 위 대여 중 버튼 · 0건까지 표시', () => {
+  assert(appJs.includes('📦 현재 대여 중'), '버튼 문구');
+  assert(appJs.includes('data-action="toggle-loans"'), '클릭 동작');
+  assert(appJs.indexOf('id="loanBar"') > -1, '대여 중 바');
+  assert(appJs.indexOf('id="loanBar"') < appJs.indexOf('id="catChips"'), '분류 칩보다 위');
+  assert(appJs.includes('Number(l.activeCount) || 0'), '0건도 숫자로');
+  assert(appJs.includes('건</span>'), '건 표기');
+});
+test('클릭하면 소유자 → 대여자 · 일시 · 반납일 · 상태 내역', () => {
+  assert(appJs.includes('function loanPanelHtml()'), '내역 패널');
+  assert(appJs.includes('님 소유'), '원소유자 표기');
+  assert(appJs.includes("' 님' + (active ? ' 대여 중' : ' 대여 요청')"), '대여자 표기');
+  assert(appJs.includes("(active ? '대여 ' : '신청 ')"), '대여/신청 일시');
+  assert(appJs.includes('">반납 \' + (l.dueDate ? fmtShort(l.dueDate) : \'미정\')'), '반납 예정일');
+  assert(appJs.includes("badge(active ? 'active' : 'reserved')"), '상태 배지');
+  assert(appJs.includes("연장 ' + (Number(l.extendedCount) || 1) + '회"), '연장 표시');
+  assert(appJs.includes('아직 전달 전 · 대여 요청'), '대여 요청 구분');
+  assert(appJs.includes('function loanRowHtml(l)'), '내역 한 줄');
+});
+test('표도 대여 중만 추리기 · 같은 버튼/돌아가기로 즉시 해제', () => {
+  assert(appJs.includes('function openLoans()'), '열기');
+  assert(appJs.includes("state.games.loan = 'active'"), '표 필터');
+  assert(appJs.includes("params.set('loan', g.loan)"), 'API 필터 전달');
+  assert(appJs.includes('function closeLoans()'), '닫기');
+  assert(appJs.includes("if (action === 'toggle-loans') { toggleLoans(); return; }"), '같은 버튼 재클릭 토글');
+  assert(appJs.includes('← 전체 보기로 돌아가기'), '돌아가기 버튼');
+  assert(appJs.includes('전체 보기로 돌아가기</button>'), '돌아가기 버튼 동작');
+  assert(appJs.includes('loan-filter-hint'), '표 위 안내줄');
+  assert(appCss.includes('.loan-tab {'), '버튼 스타일');
+  assert(appCss.includes('.loan-row {'), '내역 줄 스타일');
+  assert(appJs.includes('function resetLoansView()'), '다른 탭으로 갈 때 초기화');
+});
+test('대여 중 건네받은 시각(activated_at)을 따로 기록', () => {
+  assert(allocCols.includes('activated_at'), 'allocations.activated_at');
+  assert(schemaSql.includes('activated_at TEXT'), 'schema.sql 에도 컬럼');
+  assert(activateBranch.includes('activated_at = COALESCE(activated_at, ?)'), 'activate 시 기록');
+});
 /* ---------------- 결과 ---------------- */
 console.log('\n' + '─'.repeat(56));
 if (failures.length) {

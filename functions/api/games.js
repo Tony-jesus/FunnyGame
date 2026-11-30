@@ -25,6 +25,7 @@ export async function onRequestGet(context) {
   const kind = cleanText(url.searchParams.get('kind'), 10) || 'all';
   const mine = url.searchParams.get('mine') === '1';
   const onlyNew = url.searchParams.get('origin') === 'user';
+  const onlyOnLoan = url.searchParams.get('loan') === 'active';
   const limit = clampInt(url.searchParams.get('limit'), 1, 200, 40);
   const offset = clampInt(url.searchParams.get('offset'), 0, 100000, 0);
   const dateParam = url.searchParams.get('date') || '';
@@ -51,6 +52,12 @@ export async function onRequestGet(context) {
   }
   if (onlyNew) {
     where.push("COALESCE(g.origin, 'seed') = 'user'");
+  }
+  // 대여 중인 게임만 (현재 다른 사람에게 나가 있는 배정이 있는 게임)
+  if (onlyOnLoan) {
+    where.push("EXISTS (SELECT 1 FROM allocations a JOIN needs n ON n.id = a.need_id " +
+      "WHERE n.game_id = g.id AND a.state = 'active' AND n.status <> 'cancelled' " +
+      "AND n.member_id <> a.provider_member_id)");
   }
   const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
 

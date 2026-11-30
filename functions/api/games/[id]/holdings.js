@@ -3,7 +3,7 @@
  *   · 다른 사람 수량은 바꿀 수 없습니다. (세션의 본인 것만)
  *   · 지금 대여/사용 중인 수량보다 적게 줄일 수는 없습니다.
  */
-import { openDb, availableQty } from '../../../_lib/db.js';
+import { openDb, availableQty, requiredQty } from '../../../_lib/db.js';
 import { requireMember } from '../../../_lib/session.js';
 import { json, readJson, fail, todayKst } from '../../../_lib/http.js';
 
@@ -28,11 +28,12 @@ export async function onRequestPut(context) {
   }
 
   const nowInfo = await availableQty(db, auth.session.memberId, gameId, todayKst());
-  if (qty < nowInfo.busy) {
+  const floor = Math.max(nowInfo.busy, await requiredQty(db, auth.session.memberId, gameId, todayKst()));
+  if (qty < floor) {
     return fail(
-      '지금 대여·사용 중인 ' + nowInfo.busy + '개보다 적게 줄일 수 없습니다. 먼저 반납을 완료해 주세요.',
+      '이미 빌려주기로 했거나 대여·사용 중인 ' + floor + '개보다 적게 줄일 수 없습니다. 먼저 반납을 완료해 주세요.',
       409,
-      { busy: nowInfo.busy }
+      { busy: nowInfo.busy, required: floor }
     );
   }
 

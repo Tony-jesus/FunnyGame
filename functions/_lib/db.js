@@ -246,6 +246,28 @@ export async function busyMap(db, date, gameIds) {
   return map;
 }
 
+/** 수량을 줄일 때 지켜야 하는 최소값 — 오늘과 앞으로의 약속 날짜 중 가장 많이 나가 있는 수량 */
+export async function requiredQty(db, memberId, gameId, date) {
+  const rows = await db.prepare(
+    `SELECT DISTINCT n.use_date AS d
+       FROM allocations a JOIN needs n ON n.id = a.need_id
+      WHERE a.provider_member_id = ?
+        AND n.game_id = ?
+        AND a.state IN ('reserved', 'active')
+        AND n.status <> 'cancelled'
+      ORDER BY n.use_date
+      LIMIT 60`
+  ).bind(memberId, gameId).all();
+  const dates = new Set([date]);
+  for (const row of rows.results || []) if (row.d) dates.add(row.d);
+  let max = 0;
+  for (const d of Array.from(dates).slice(0, 60)) {
+    const info = await availableQty(db, memberId, gameId, d);
+    if (info.busy > max) max = info.busy;
+  }
+  return max;
+}
+
 /** 한 회원의 한 게임 가용 수량 */
 export async function availableQty(db, memberId, gameId, date) {
   const row = await db.prepare(

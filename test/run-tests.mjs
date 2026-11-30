@@ -458,6 +458,19 @@ test('윤정연 화면 — 주는 것/받는 것/돌려줄 것 반대 방향', (
   assertEqual(weekFor2.data.returnToGive[0].memberId, 1);
 });
 
+/* 앞으로 빌려주기로 한 수량은 보유 수량에서 뺄 수 없음 */
+const lendFuture = await call(needsApi, 'POST', { token: tokens[5], body: { gameId: 4, qty: 2, useDate: USE_W } });
+const lendFutureAlloc = await call(allocateApi, 'POST', {
+  token: tokens[5], params: { id: String(lendFuture.data.need.id) },
+  body: { picks: [{ memberId: 2, qty: 1 }] }
+});
+const cutHold = await call(holdingsApi, 'PUT', { token: tokens[2], path: '/api/games/4/holdings', params: { id: '4' }, body: { qty: 0 } });
+test('미래 대여 약속이 있으면 수량 축소 차단', () => {
+  assertEqual(lendFutureAlloc.status, 200);
+  assertEqual(cutHold.status, 409, '약속된 수량보다 적게 줄이기');
+  assertEqual(cutHold.data.required, 1);
+});
+
 /* =====================================================================
    9. 이력 (연·월·주)
    ===================================================================== */

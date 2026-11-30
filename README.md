@@ -96,7 +96,7 @@ node --experimental-sqlite test/run-tests.mjs
 - 본인 우선 차감 + 타인 여유 수량 매칭 · 수량 초과/권한 차단
 - 대여 요청→대여 중→연장→반납 상태 전환과 가용 수량 복구
 - 주간 모임 집계 · 연·월·주 이력 집계 · 입장 코드 변경 · 시도 제한
-- **69개 테스트 전체 통과**를 확인했습니다.
+- **70개 테스트 전체 통과**를 확인했습니다.
 
 ### 화면 스크린샷 다시 찍기
 
@@ -187,7 +187,7 @@ boardgame-20/
 │  ├─ screenshot.py            Playwright 스크린샷
 │  └─ e2e-check.py             실제 클릭 흐름 점검
 ├─ test/
-│  ├─ run-tests.mjs            테스트 69개
+│  ├─ run-tests.mjs            테스트 70개
 │  └─ mock-d1.mjs              node:sqlite 로 D1 흉내
 ├─ schema.sql                  테이블 생성 SQL (수동 실행용, 자동 생성도 됨)
 ├─ package.json

@@ -1273,6 +1273,19 @@ test('app.js 문법 오류 없음 (브라우저에서 바로 실행 가능)', ()
   new Function(appJs);
 });
 
+test('보유 현황 상단 — 내 신청 · 전체 멤버 신청 현황 · + 게임 추가', () => {
+  const a = appJs.indexOf('data-action="holds-needs"');
+  const b = appJs.indexOf('data-action="holds-board"');
+  const c = appJs.indexOf('data-action="add-game">＋ 게임 추가');
+  assert(a > 0, '내 신청 버튼');
+  assert(b > a, '전체 멤버 신청 현황이 두 번째');
+  assert(c > b, '+ 게임 추가가 세 번째');
+  assert(appJs.includes('보유 게임 표 보기'), '보유 표 보기 토글');
+  assert(!appJs.includes('data-action="needs-view"'), '필요 신청 화면의 전환 버튼 제거');
+  assert(appJs.includes('👥 전체 멤버 신청·매칭 현황'), '현황 화면 제목');
+  assert(appJs.includes('function boardVisible()'), '보유 현황 안 현황 보기');
+});
+
 test('새 게임 추가 모달 — 게임 이름 · 소유자 이름 · 보유 수량', () => {
   assert(appJs.includes('for="agName">게임 이름'), '게임 이름 라벨');
   assert(appJs.includes('for="agOwner">소유자 이름'), '소유자 이름 라벨');

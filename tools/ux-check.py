@@ -179,8 +179,10 @@ try:
         page.screenshot(path=str(OUT / 'boardgame_my_needs.png'), full_page=True)
         log('내 신청 현황 — 채움(초록)·부족(흰색) 카드 구분')
 
-        # 전체 멤버 현황
-        page.click('[data-action="needs-view"][data-view="all"]')
+        # 전체 멤버 현황 — 전체 보유 현황 상단 버튼으로 이동
+        page.click('#tabbar .tab[data-tab="holds"]')
+        page.wait_for_selector('[data-action="holds-board"]', timeout=15000)
+        page.click('[data-action="holds-board"]')
         page.wait_for_selector('.board-member', timeout=20000)
         page.wait_for_timeout(1000)
         board = page.inner_text('#boardGroups')
@@ -201,8 +203,10 @@ try:
         page.click('[data-action="board-range"][data-range="all"]')
         page.wait_for_timeout(1200)
 
-        # 다시 신청
-        page.click('[data-action="needs-view"][data-view="mine"]')
+        # 다시 신청 — 보유 표로 돌아간 뒤 필요 신청 화면
+        page.click('[data-action="holds-table"]')
+        page.wait_for_selector('table.grid tbody tr', timeout=20000)
+        page.click('#tabbar .tab[data-tab="needs"]')
         page.wait_for_selector('#needList', timeout=15000)
         page.wait_for_timeout(600)
         card = page.locator('#needList .need-card').first

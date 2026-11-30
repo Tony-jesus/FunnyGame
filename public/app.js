@@ -15,6 +15,7 @@ const state = {
   games: { items: [], total: 0, offset: 0, limit: 40, q: '', category: '전체', kind: 'all', mine: false, addedOnly: false, date: '' },
   needs: [],
   needsView: 'mine',
+  holdsView: 'table',
   board: { from: '', to: '', range: 'all', status: 'all', memberId: 0, data: null },
   week: null,
   weekDate: todayISO(),
@@ -260,6 +261,7 @@ const TAB_TITLES = {
 function setTab(tab) {
   if (!TAB_TITLES[tab]) tab = 'holds';
   state.tab = tab;
+  if (tab !== 'holds') state.holdsView = 'table';
   closeMeMenu();
   if (window.location.hash !== '#' + tab) window.history.replaceState(null, '', '#' + tab);
   render();
@@ -268,8 +270,9 @@ function setTab(tab) {
 
 function loadTabData(tab) {
   if (!state.me) return;
-  if (tab === 'holds' && !state.games.items.length) loadGames();
-  if (tab === 'needs') { if (state.needsView === 'all') loadBoard(); else loadNeeds(); }
+  if (tab === 'holds' && state.holdsView === 'board') loadBoard();
+  else if (tab === 'holds' && !state.games.items.length) loadGames();
+  if (tab === 'needs') loadNeeds();
   if (tab === 'week') loadWeek(state.weekDate);
   if (tab === 'rentals') loadRentals();
   if (tab === 'history') loadHistory(state.history.year, state.history.month);
@@ -298,9 +301,9 @@ function pageHead(tab, right) {
    보유 게임
    ===================================================================== */
 function renderHolds(main) {
+  if (state.holdsView === 'board') return renderHoldsBoard(main);
   const g = state.games;
-  main.innerHTML = pageHead('holds',
-      '<button class="btn" data-action="add-game">＋ 게임 추가</button>') +
+  main.innerHTML = pageHead('holds', holdActions()) +
     '<div class="hero-search"><div class="searchbar">' +
       '<svg class="ico" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5Zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"/></svg>' +
       '<input id="gameSearch" type="search" placeholder="게임 이름 · 주제로 검색 (예: 서펜티나, 수학)" value="' + esc(g.q) + '" aria-label="게임 검색">' +
@@ -327,6 +330,27 @@ function renderHolds(main) {
     '</tr></thead><tbody id="gamesTbody">' + gamesRows() + '</tbody></table></div>' +
     '<div class="pager" id="gamesPager">' + gamesPager() + '</div>';
   bindHoldsInputs();
+}
+
+/** 보유 현황 오른쪽 위 액션 — 내 신청 · 전체 멤버 신청 현황(보유 표 보기) · + 게임 추가 */
+function holdActions() {
+  const board = state.holdsView === 'board';
+  return '<button class="btn" data-action="holds-needs">내 신청</button>' +
+    (board
+      ? '<button class="btn tonal" data-action="holds-table">보유 게임 표 보기</button>'
+      : '<button class="btn" data-action="holds-board">👥 전체 멤버 신청 현황</button>') +
+    '<button class="btn" data-action="add-game">＋ 게임 추가</button>';
+}
+
+/** 전체 보유 현황 안에서 전체 멤버 신청·매칭 현황 보기 */
+function renderHoldsBoard(main) {
+  main.innerHTML =
+    '<div class="page-head"><div><h1 class="page-title">👥 전체 멤버 신청·매칭 현황</h1>' +
+      '<p class="page-sub">멤버별 신청·내 보유 사용·받는 사람·부족을 한 화면에서 봅니다. 보유 표로 돌아가려면 [보유 게임 표 보기]를 누르세요.</p></div>' +
+      '<div class="toolbar-right">' + holdActions() + '</div></div>' +
+    needsBoardHtml();
+  bindBoardInputs();
+  loadBoard();
 }
 
 function categoryChips() {
@@ -601,15 +625,9 @@ function openEditHold(gameId) {
    필요 신청 · 매칭
    ===================================================================== */
 function renderNeeds(main) {
-  const view = state.needsView === 'all' ? 'all' : 'mine';
-  main.innerHTML = pageHead('needs') +
-    '<div class="chips view-switch">' +
-      '<button class="chip ' + (view === 'mine' ? 'active' : '') + '" data-action="needs-view" data-view="mine">내 신청</button>' +
-      '<button class="chip ' + (view === 'all' ? 'active' : '') + '" data-action="needs-view" data-view="all">👥 전체 멤버 현황</button>' +
-    '</div>' +
-    (view === 'all' ? needsBoardHtml() : needsMineHtml());
-  if (view === 'all') bindBoardInputs();
-  else bindNeedForm();
+  state.needsView = 'mine';
+  main.innerHTML = pageHead('needs') + needsMineHtml();
+  bindNeedForm();
 }
 
 function needsMineHtml() {
@@ -633,7 +651,7 @@ function needsMineHtml() {
       '<div class="card">' +
         '<div class="card-head"><h3>내 신청 현황</h3><span class="acts">' +
           '<button class="btn small text" data-action="refresh-needs">새로고침</button>' +
-          '<button class="btn small tonal" data-action="needs-view" data-view="all">👥 전체 멤버 현황</button>' +
+          '<button class="btn small tonal" data-action="holds-board">👥 전체 멤버 신청 현황</button>' +
         '</span></div>' +
         '<div id="needList" class="need-list">' + needListHtml() + '</div>' +
       '</div>' +
@@ -749,8 +767,12 @@ function boardGroupsHtml() {
   return shown.map(boardMemberCard).join('');
 }
 
+function boardVisible() {
+  return state.tab === 'holds' && state.holdsView === 'board';
+}
+
 function paintBoard() {
-  if (state.tab !== 'needs' || state.needsView !== 'all') return;
+  if (!boardVisible()) return;
   const range = $('#boardRangeChips'); if (range) range.innerHTML = boardRangeChips();
   const status = $('#boardStatusChips'); if (status) status.innerHTML = boardStatusChips();
   const chips = $('#boardMemberChips'); if (chips) chips.innerHTML = boardMemberChips();
@@ -782,7 +804,7 @@ function boardWeekPickerHtml() {
 }
 
 async function loadBoard() {
-  if (state.tab !== 'needs' || state.needsView !== 'all') return;
+  if (!boardVisible()) return;
   const groupsBox = $('#boardGroups');
   if (groupsBox && !state.board.data) groupsBox.innerHTML = '<div class="empty">불러오는 중…</div>';
   const params = new URLSearchParams();
@@ -815,7 +837,7 @@ function bindBoardInputs() {
 
 function reloadNeedsViews() {
   loadNeeds();
-  if (state.tab === 'needs' && state.needsView === 'all') loadBoard();
+  if (boardVisible()) loadBoard();
 }
 
 function needListHtml() {
@@ -1533,10 +1555,22 @@ document.addEventListener('click', async (ev) => {
     });
     return;
   }
-  if (action === 'needs-view') {
-    state.needsView = el.dataset.view === 'all' ? 'all' : 'mine';
+  if (action === 'holds-needs') {
+    state.needsView = 'mine';
+    setTab('needs');
+    return;
+  }
+  if (action === 'holds-board') {
+    if (state.tab !== 'holds') setTab('holds');
+    state.holdsView = 'board';
     render();
-    if (state.needsView === 'all') loadBoard(); else loadNeeds();
+    loadBoard();
+    return;
+  }
+  if (action === 'holds-table') {
+    state.holdsView = 'table';
+    render();
+    loadGames();
     return;
   }
   if (action === 'board-refresh') { loadBoard(); return; }
@@ -1649,7 +1683,7 @@ document.addEventListener('click', async (ev) => {
       closeModal();
       toast(data.remaining > 0 ? (data.allocatedNow + '개를 배정했습니다. ' + data.remaining + '개가 아직 부족합니다.') : '필요한 수량을 모두 채웠습니다.', 'success');
       await loadNeeds();
-      if (state.tab === 'needs' && state.needsView === 'all') loadBoard();
+      if (boardVisible()) loadBoard();
       loadGames();
       if (state.tab === 'week') loadWeek(state.weekDate);
       if (state.tab === 'rentals') loadRentals();
@@ -1669,7 +1703,7 @@ document.addEventListener('click', async (ev) => {
       const data = await api('needs/' + id + '/repeat', { method: 'POST' });
       toast('같은 내용으로 다시 신청했습니다.', 'success');
       await loadNeeds();
-      if (state.needsView === 'all') loadBoard();
+      if (boardVisible()) loadBoard();
       loadGames();
       await openMatchStep(data.need, data.candidates, data.selfUsed, data.shortage);
     } catch (err) {

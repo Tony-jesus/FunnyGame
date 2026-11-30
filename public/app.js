@@ -621,7 +621,13 @@ function openReturnModal(id) {
   openModal(
     '<div class="modal-head"><h2>반납 완료</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
     '<form id="returnForm" data-id="' + id + '"><div class="modal-body">' +
-      (a ? '<div class="summary-line"><b>' + esc(a.ownerName || a.providerName || '') + ' 님 소유</b> · ' + esc(a.gameName || '') + ' (' + a.qty + '개) → ' + esc(a.ownerName || a.providerName || '') + ' 님께 반납</div>' : '') +
+      (a ? (() => {
+        const owner = a.ownerName || a.providerName || '';
+        const dir = a.relation === 'lent'
+          ? esc(a.requesterName || '') + ' 님에게서 돌려받음'
+          : esc(owner) + ' 님께 반납';
+        return '<div class="summary-line"><b>' + esc(owner) + ' 님 소유</b> · ' + esc(a.gameName || '') + ' (' + a.qty + '개) → ' + dir + '</div>';
+      })() : '') +
       ownerNote +
       '<div class="form-row"><label for="returnMemo">부속품 · 특이사항 (선택)</label>' +
         '<textarea class="input" id="returnMemo" rows="3" maxlength="200" placeholder="예: 주사위 1개 분실 / 카드 상태 양호 / 이상 없음"></textarea></div>' +

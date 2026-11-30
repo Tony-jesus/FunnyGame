@@ -1,0 +1,15 @@
+{
+  "name": "boardgame-20",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FunnyGame — 5인 보드게임 공유·수량 매칭·대여 관리 (Cloudflare Pages + D1)",
+  "type": "module",
+  "scripts": {
+    "dev": "node --experimental-sqlite tools/dev-server.mjs",
+    "test": "node --experimental-sqlite test/run-tests.mjs",
+    "seed": "python3 tools/build-seed.py"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

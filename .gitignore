@@ -1,0 +1,8 @@
+node_modules/
+.dev/
+.wrangler/
+.DS_Store
+*.sqlite
+*.sqlite-journal
+*.db
+__pycache__/

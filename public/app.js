@@ -1,0 +1,1176 @@
+/* =====================================================================
+   FunnyGame — 보드게임 셰어 (프런트엔드 한 파일)
+   Google Material 톤 · 순수 HTML/CSS/JS (빌드 없음)
+   ===================================================================== */
+'use strict';
+
+/* ---------------- 상태 ---------------- */
+const state = {
+  token: localStorage.getItem('fg.token') || '',
+  me: null,
+  members: [],
+  stats: null,
+  categories: [],
+  tab: 'holds',
+  games: { items: [], total: 0, offset: 0, limit: 40, q: '', category: '전체', kind: 'all', mine: false, date: '' },
+  needs: [],
+  week: null,
+  weekDate: todayISO(),
+  rentals: [],
+  rentalScope: 'all',
+  history: { year: null, month: new Date().getMonth() + 1, data: null },
+  settings: null,
+  needGame: null,
+  pending: null,
+  searchTimer: null,
+  comboResults: []
+};
+
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+const $ = (sel, root) => (root || document).querySelector(sel);
+const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+/* ---------------- 작은 도우미 ---------------- */
+function todayISO() {
+  const d = new Date();
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0'), day = String(d.getDate()).padStart(2, '0');
+  return y + '-' + m + '-' + day;
+}
+function addDays(iso, days) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + days);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function fmtDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso + 'T00:00:00');
+  return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + WD[d.getDay()] + ')';
+}
+function fmtShort(iso) {
+  if (!iso) return '';
+  const d = new Date(iso + 'T00:00:00');
+  return (d.getMonth() + 1) + '/' + d.getDate();
+}
+function esc(s) {
+  return String(s === undefined || s === null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function memberById(id) { return state.members.find(m => m.id === Number(id)) || null; }
+function memberName(id) { const m = memberById(id); return m ? m.name : '?'; }
+function memberColor(id) { const m = memberById(id); return m ? (m.color || '#1a73e8') : '#1a73e8'; }
+function initial(name) { return String(name || '?').slice(0, 1); }
+function avatar(id, cls) {
+  return '<span class="avatar ' + (cls || '') + '" style="background:' + esc(memberColor(id)) + '">' + esc(initial(memberName(id))) + '</span>';
+}
+function badge(stateName, label) {
+  const map = { open: '부족', matched: '채움', reserved: '대여 요청', active: '대여 중', returned: '반납 완료', cancelled: '취소', overdue: '기한 지남', self: '내 보유분', sheet: '시트', rental: '대여' };
+  return '<span class="badge ' + stateName + '">' + esc(label || map[stateName] || stateName) + '</span>';
+}
+function toast(message, kind) {
+  const el = $('#toast');
+  el.textContent = message;
+  el.className = 'toast ' + (kind || '');
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.add('hidden'), 3200);
+  el.classList.remove('hidden');
+}
+
+/* ---------------- API ---------------- */
+async function api(path, options) {
+  const opt = options || {};
+  const headers = { 'Accept': 'application/json' };
+  if (state.token) headers.Authorization = 'Bearer ' + state.token;
+  if (opt.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch('/api/' + path, {
+    method: opt.method || 'GET',
+    headers,
+    body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  if (res.status === 401 && path !== 'enter') {
+    logout(true);
+    throw new Error((data && data.error) || '입장 세션이 만료되었습니다.');
+  }
+  if (!res.ok || !data || data.ok === false) {
+    const err = new Error((data && data.error) || ('요청을 처리하지 못했습니다. (' + res.status + ')'));
+    err.data = data;
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+/* ---------------- 화면 전환 ---------------- */
+function showLogin() {
+  $('#loginView').classList.remove('hidden');
+  $('#memberView').classList.add('hidden');
+  $('#appView').classList.add('hidden');
+  const input = $('#codeInput');
+  if (input) { input.value = ''; input.focus(); }
+}
+function showMemberSelect() {
+  $('#loginView').classList.add('hidden');
+  $('#appView').classList.add('hidden');
+  $('#memberView').classList.remove('hidden');
+  renderMemberPicker();
+}
+function showApp() {
+  $('#loginView').classList.add('hidden');
+  $('#memberView').classList.add('hidden');
+  $('#appView').classList.remove('hidden');
+  renderMeButton();
+  render();
+}
+function renderMemberPicker() {
+  $('#memberPicker').innerHTML = state.members.map(m =>
+    '<button class="member-card" data-action="pick-member" data-id="' + m.id + '">' +
+      '<span class="avatar lg" style="background:' + esc(m.color || '#1a73e8') + '">' + esc(initial(m.name)) + '</span>' +
+      '<b>' + esc(m.name) + '</b><small>' + (state.stats && state.stats.memberTotals ? (state.stats.memberTotals[m.id] || 0) + '개 보유' : '') + '</small>' +
+    '</button>'
+  ).join('');
+}
+function renderMeButton() {
+  if (!state.me) return;
+  $('#meAvatar').textContent = initial(state.me.name);
+  $('#meAvatar').style.background = state.me.color || '#1a73e8';
+  $('#meName').textContent = state.me.name;
+  $('#meMenuMembers').innerHTML = state.members.map(m =>
+    '<button class="member-row ' + (m.id === state.me.id ? 'current' : '') + '" data-action="switch-member" data-id="' + m.id + '">' +
+      '<span class="avatar" style="background:' + esc(m.color || '#1a73e8') + '">' + esc(initial(m.name)) + '</span>' +
+      '<span>' + esc(m.name) + '</span>' +
+    '</button>'
+  ).join('');
+}
+
+async function boot() {
+  if (!state.token) { showLogin(); return; }
+  try {
+    const data = await api('bootstrap');
+    state.me = data.me;
+    state.members = data.members || [];
+    state.stats = data.stats;
+    state.categories = data.categories || [];
+    if (!state.me) { showMemberSelect(); return; }
+    showApp();
+  } catch (err) {
+    console.warn(err);
+    state.token = '';
+    localStorage.removeItem('fg.token');
+    showLogin();
+  }
+}
+
+function logout(silent) {
+  state.token = '';
+  state.me = null;
+  localStorage.removeItem('fg.token');
+  if (!silent) toast('입장 화면으로 돌아왔습니다.');
+  showLogin();
+}
+
+/* ---------------- 탭 ---------------- */
+const TAB_TITLES = {
+  holds: ['보유 게임', '5명의 보유 수량과 실시간 가용 수량을 한눈에 봅니다.'],
+  needs: ['필요 신청 · 매칭', '필요한 게임과 수량을 올리면 내 보유분부터 차감하고, 부족한 만큼 다른 사람에게 받습니다.'],
+  week: ['이번 주 모임', '이번 주에 주고받을 게임과 반납할 게임을 모아 봅니다.'],
+  rentals: ['대여 관리', '받은 게임·빌려준 게임의 상태를 바꾸고 기간을 연장합니다.'],
+  history: ['사용 이력', '연·월·주별로 누가 어떤 게임을 썼는지 봅니다.'],
+  settings: ['설정', '입장 코드와 본인 정보를 관리합니다.']
+};
+
+function setTab(tab) {
+  if (!TAB_TITLES[tab]) tab = 'holds';
+  state.tab = tab;
+  closeMeMenu();
+  if (window.location.hash !== '#' + tab) window.history.replaceState(null, '', '#' + tab);
+  render();
+  if (!state.me) return;
+  if (tab === 'holds' && !state.games.items.length) loadGames();
+  if (tab === 'needs') loadNeeds();
+  if (tab === 'week') loadWeek(state.weekDate);
+  if (tab === 'rentals') loadRentals();
+  if (tab === 'history') loadHistory(state.history.year, state.history.month);
+  if (tab === 'settings') loadSettings();
+}
+
+function render() {
+  if (!state.me) return;
+  $$('#tabbar .tab').forEach(t => t.classList.toggle('active', t.dataset.tab === state.tab));
+  const main = $('#main');
+  if (state.tab === 'holds') return renderHolds(main);
+  if (state.tab === 'needs') return renderNeeds(main);
+  if (state.tab === 'week') return renderWeek(main);
+  if (state.tab === 'rentals') return renderRentals(main);
+  if (state.tab === 'history') return renderHistory(main);
+  if (state.tab === 'settings') return renderSettings(main);
+}
+
+function pageHead(tab, right) {
+  const t = TAB_TITLES[tab];
+  return '<div class="page-head"><div><h1 class="page-title">' + esc(t[0]) + '</h1><p class="page-sub">' + esc(t[1]) + '</p></div>' +
+    (right ? '<div class="toolbar-right">' + right + '</div>' : '') + '</div>';
+}
+
+/* =====================================================================
+   보유 게임
+   ===================================================================== */
+function renderHolds(main) {
+  const g = state.games;
+  main.innerHTML = pageHead('holds',
+      '<button class="btn" data-action="add-game">＋ 게임 추가</button>') +
+    '<div class="hero-search"><div class="searchbar">' +
+      '<svg class="ico" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5Zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14Z"/></svg>' +
+      '<input id="gameSearch" type="search" placeholder="게임 이름 · 주제로 검색 (예: 서펜티나, 수학)" value="' + esc(g.q) + '" aria-label="게임 검색">' +
+    '</div></div>' +
+    '<div class="chips" id="catChips">' + categoryChips() + '</div>' +
+    '<div class="toolbar">' +
+      '<div class="toolbar-left">' +
+        '<div class="stat-row" id="holdStats">' + holdStats() + '</div>' +
+      '</div>' +
+      '<div class="toolbar-right">' +
+        '<label class="switchline"><input type="checkbox" id="mineOnly" ' + (g.mine ? 'checked' : '') + '> 내 보유만</label>' +
+        '<select class="plain" id="kindFilter">' +
+          '<option value="all"' + (g.kind === 'all' ? ' selected' : '') + '>게임 + 기타</option>' +
+          '<option value="game"' + (g.kind === 'game' ? ' selected' : '') + '>보드게임만</option>' +
+          '<option value="etc"' + (g.kind === 'etc' ? ' selected' : '') + '>기타 물품</option>' +
+        '</select>' +
+      '</div>' +
+    '</div>' +
+    '<div class="table-wrap"><table class="grid"><thead><tr>' +
+      '<th class="name">게임</th>' +
+      state.members.map(m => '<th class="' + (m.id === state.me.id ? 'mine' : '') + '"><span class="mhead"><i class="dot" style="background:' + esc(m.color) + '"></i>' + esc(m.shortName || m.name) + '</span></th>').join('') +
+      '<th>합계</th><th>필요</th>' +
+    '</tr></thead><tbody id="gamesTbody">' + gamesRows() + '</tbody></table></div>' +
+    '<div class="pager" id="gamesPager">' + gamesPager() + '</div>';
+  bindHoldsInputs();
+}
+
+function categoryChips() {
+  const counts = new Map(state.categories.map(c => [c.name, c.count]));
+  const names = ['전체', ...state.categories.map(c => c.name)];
+  return names.map(name => {
+    const active = state.games.category === name;
+    const count = name === '전체' ? state.stats ? state.stats.items : '' : (counts.get(name) || 0);
+    return '<button class="chip ' + (active ? 'active' : '') + '" data-action="cat" data-cat="' + esc(name) + '">' + esc(name) +
+      '<span class="count">' + count + '</span></button>';
+  }).join('');
+}
+
+function holdStats() {
+  const s = state.stats;
+  if (!s) return '';
+  return '<div class="stat"><b>' + s.items + '종</b><span>게임 ' + s.games + ' · 기타 ' + s.etc + '</span></div>' +
+    '<div class="stat"><b>' + s.totalQty.toLocaleString() + '개</b><span>5명 보유 합계</span></div>' +
+    '<div class="stat"><b>' + ((s.memberTotals[state.me.id] || 0)) + '개</b><span>' + esc(state.me.name) + ' 보유</span></div>';
+}
+
+function gamesRows() {
+  const g = state.games;
+  if (!g.items.length) {
+    return '<tr><td colspan="8"><div class="empty"><div class="big">🔍</div><b>조건에 맞는 게임이 없습니다.</b><br>다른 검색어나 분류를 골라 보세요.</div></td></tr>';
+  }
+  return g.items.map(item => {
+    const cells = state.members.map(m => {
+      const qty = item.qty[m.id] || 0;
+      const avail = item.available[m.id] || 0;
+      const mine = m.id === state.me.id;
+      const availLine = qty > 0 && avail !== qty ? '<small class="' + (avail > 0 ? 'warn' : '') + '">가용 ' + avail + '</small>' : '';
+      if (mine) {
+        return '<td class="mine"><button class="qty cell-btn" style="display:inline-flex;gap:4px;align-items:center;padding:4px 8px;border-radius:8px" data-action="edit-hold" data-id="' + item.id + '" title="내 수량 수정">' +
+          '<span class="qty ' + (qty ? '' : 'zero') + '">' + qty + '</span>' +
+          '<svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:#9aa0a6"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83Z"/></svg>' +
+          '</button>' + availLine + '</td>';
+      }
+      return '<td><span class="qty ' + (qty ? '' : 'zero') + '">' + qty + '</span>' + availLine + '</td>';
+    }).join('');
+    const cat = [item.category, item.subcategory].filter(Boolean).join(' · ') || (item.kind === 'etc' ? '기타 물품' : '미분류');
+    return '<tr>' +
+      '<td class="name">' + esc(item.name) + '<span class="cat">' + esc(cat) + '</span></td>' +
+      cells +
+      '<td><span class="qty">' + item.totalQty + '</span></td>' +
+      '<td><button class="btn xs tonal" data-action="need-game" data-id="' + item.id + '" data-name="' + esc(item.name) + '">신청</button></td>' +
+    '</tr>';
+  }).join('');
+}
+
+function gamesPager() {
+  const g = state.games;
+  const from = g.total ? g.offset + 1 : 0;
+  const to = Math.min(g.offset + g.items.length, g.total);
+  return '<span>' + from + '–' + to + ' / ' + g.total + '종</span>' +
+    '<span class="btns">' +
+      '<button class="btn small" data-action="page" data-dir="-1" ' + (g.offset <= 0 ? 'disabled' : '') + '>이전</button>' +
+      '<button class="btn small" data-action="page" data-dir="1" ' + (to >= g.total ? 'disabled' : '') + '>다음</button>' +
+    '</span>';
+}
+
+function updateGamesTable() {
+  const tbody = $('#gamesTbody');
+  if (tbody) tbody.innerHTML = gamesRows();
+  const pager = $('#gamesPager');
+  if (pager) pager.innerHTML = gamesPager();
+  const chips = $('#catChips');
+  if (chips) chips.innerHTML = categoryChips();
+  const stats = $('#holdStats');
+  if (stats) stats.innerHTML = holdStats();
+}
+
+function bindHoldsInputs() {
+  const search = $('#gameSearch');
+  if (search) {
+    search.addEventListener('input', () => {
+      clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(() => {
+        state.games.q = search.value.trim();
+        state.games.offset = 0;
+        loadGames();
+      }, 250);
+    });
+  }
+  const mine = $('#mineOnly');
+  if (mine) mine.addEventListener('change', () => { state.games.mine = mine.checked; state.games.offset = 0; loadGames(); });
+  const kind = $('#kindFilter');
+  if (kind) kind.addEventListener('change', () => { state.games.kind = kind.value; state.games.offset = 0; loadGames(); });
+}
+
+async function loadGames(extra) {
+  Object.assign(state.games, extra || {});
+  const g = state.games;
+  const params = new URLSearchParams({
+    q: g.q, category: g.category, kind: g.kind, limit: String(g.limit), offset: String(g.offset), date: todayISO()
+  });
+  if (g.mine) params.set('mine', '1');
+  try {
+    const data = await api('games?' + params.toString());
+    state.games.items = data.games || [];
+    state.games.total = data.total || 0;
+    state.games.date = data.date;
+    if (data.categories) state.categories = data.categories;
+    if (state.tab === 'holds') updateGamesTable();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+/* ---------------- 게임 추가 / 수량 수정 ---------------- */
+function openAddGame() {
+  const cats = state.categories.filter(c => c.name && c.name !== '미분류').map(c => '<option value="' + esc(c.name) + '">' + esc(c.name) + '</option>').join('');
+  openModal(
+    '<div class="modal-head"><h2>새 게임 추가</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<form id="addGameForm"><div class="modal-body">' +
+      '<div class="form-row"><label for="agName">이름</label><input class="input" id="agName" maxlength="80" placeholder="예: 윙스팬" required></div>' +
+      '<div class="form-2">' +
+        '<div class="form-row"><label for="agKind">종류</label><select class="input" id="agKind"><option value="game">보드게임</option><option value="etc">기타 물품(주사위·매트 등)</option></select></div>' +
+        '<div class="form-row"><label for="agCategory">주제 분류</label><select class="input" id="agCategory"><option value="">미분류</option>' + cats + '</select></div>' +
+      '</div>' +
+      '<div class="form-2">' +
+        '<div class="form-row"><label for="agSub">소분류 (선택)</label><input class="input" id="agSub" maxlength="40" placeholder="예: 수연산"></div>' +
+        '<div class="form-row"><label for="agQty">내 보유 수량</label><input class="input" id="agQty" type="number" min="0" max="999" value="1"></div>' +
+      '</div>' +
+      '<p class="small muted">이미 있는 이름이면 추가되지 않습니다. 그때는 목록에서 내 수량을 고쳐 주세요.</p>' +
+    '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button><button class="btn filled" type="submit">추가</button></div></form>',
+    { wide: false }
+  );
+}
+
+function openEditHold(gameId) {
+  const item = state.games.items.find(g => g.id === Number(gameId));
+  if (!item) return;
+  openModal(
+    '<div class="modal-head"><h2>' + esc(item.name) + '</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<form id="editHoldForm" data-id="' + item.id + '"><div class="modal-body">' +
+      '<div class="summary-line">' + esc(state.me.name) + '님의 보유 <b>' + (item.qty[state.me.id] || 0) + '개</b> · 지금 대여·사용 중 <b>' + ((item.qty[state.me.id] || 0) - (item.available[state.me.id] || 0)) + '개</b></div>' +
+      '<div class="form-row"><label for="ehQty">내 보유 수량</label><input class="input" id="ehQty" type="number" min="0" max="999" value="' + (item.qty[state.me.id] || 0) + '" required></div>' +
+      '<p class="small muted">대여·사용 중인 수량보다 적게는 줄일 수 없습니다. 반납을 먼저 완료해 주세요.</p>' +
+    '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button><button class="btn filled" type="submit">저장</button></div></form>'
+  );
+}
+
+/* =====================================================================
+   필요 신청 · 매칭
+   ===================================================================== */
+function renderNeeds(main) {
+  main.innerHTML = pageHead('needs') +
+    '<div class="grid-2">' +
+      '<div class="card">' +
+        '<div class="card-head"><h3>새 필요 신청</h3><span class="small muted">내 보유분 → 다른 사람 순서로 채웁니다</span></div>' +
+        '<form id="needForm">' +
+          '<div class="form-row"><label>게임</label><div class="combo">' +
+            '<input class="input" id="needGameInput" placeholder="게임 이름을 입력해 찾기" autocomplete="off">' +
+            '<div class="combo-list hidden" id="needComboList"></div>' +
+          '</div><p class="small muted" id="needGameInfo">보유 목록에서 게임을 골라 주세요.</p></div>' +
+          '<div class="form-2">' +
+            '<div class="form-row"><label for="needQty">필요 수량</label><input class="input" id="needQty" type="number" min="1" max="99" value="1" required></div>' +
+            '<div class="form-row"><label for="needDate">사용 날짜</label><input class="input" id="needDate" type="date" value="' + todayISO() + '" required></div>' +
+          '</div>' +
+          '<div class="form-row"><label for="needMemo">메모 (선택)</label><input class="input" id="needMemo" maxlength="200" placeholder="예: 3학년 수업, 모임일"></div>' +
+          '<div class="form-actions"><button class="btn filled" type="submit">신청하기</button></div>' +
+        '</form>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-head"><h3>내 신청 현황</h3><button class="btn small text" data-action="refresh-needs">새로고침</button></div>' +
+        '<div id="needList" class="need-list">' + needListHtml() + '</div>' +
+      '</div>' +
+    '</div>';
+  bindNeedForm();
+}
+
+function needListHtml() {
+  if (!state.needs.length) {
+    return '<div class="empty"><div class="big">📝</div><b>아직 올린 신청이 없습니다.</b><br>필요한 게임을 신청하면 내 보유분부터 차감합니다.</div>';
+  }
+  return state.needs.map(n => {
+    const statusBadge = n.status === 'matched' ? badge('matched', '수량 채움') : (n.status === 'cancelled' ? badge('cancelled') : badge('open', '부족 ' + n.remaining + '개'));
+    const allocs = n.allocations.length ? n.allocations.map(a => allocRow(n, a)).join('') : '<div class="alloc-row muted">아직 받을 사람이 정해지지 않았습니다.</div>';
+    return '<div class="need-card">' +
+      '<div class="top"><span class="title">' + esc(n.gameName) + '</span><span class="badge info">' + n.qty + '개</span>' + statusBadge +
+        '<span class="meta">' + fmtDate(n.useDate) + (n.memo ? ' · ' + esc(n.memo) : '') + '</span></div>' +
+      '<div class="alloc">' + allocs + '</div>' +
+      '<div class="foot">' +
+        '<span class="small muted">' + esc(n.memberName) + ' 신청 · ' + n.allocatedQty + '/' + n.qty + '개 배정</span>' +
+        '<span class="acts">' +
+          (n.remaining > 0 && n.status !== 'cancelled' ? '<button class="btn xs filled" data-action="match-need" data-id="' + n.id + '">받을 사람 고르기</button>' : '') +
+          (n.status !== 'cancelled' ? '<button class="btn xs text danger" data-action="cancel-need" data-id="' + n.id + '">신청 취소</button>' : '') +
+        '</span>' +
+      '</div></div>';
+  }).join('');
+}
+
+function allocRow(need, a) {
+  const acts = [];
+  if (a.isSelf) {
+    return '<div class="alloc-row"><span class="who">' + avatar(need.memberId) + '내 보유분</span><span class="badge self">사용</span>' +
+      '<span class="muted">' + a.qty + '개 · ' + fmtDate(a.dueDate || need.useDate) + '까지</span></div>';
+  }
+  if (a.state === 'reserved') {
+    acts.push('<button class="btn xs tonal" data-action="alloc-activate" data-id="' + a.id + '">받았어요</button>');
+    acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
+    acts.push('<button class="btn xs text danger" data-action="alloc-cancel" data-id="' + a.id + '">취소</button>');
+  } else if (a.state === 'active') {
+    acts.push('<button class="btn xs tonal" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
+    acts.push('<button class="btn xs tonal" data-action="alloc-return" data-id="' + a.id + '">반납 완료</button>');
+  }
+  const overdue = a.dueDate && a.dueDate < todayISO() && (a.state === 'reserved' || a.state === 'active');
+  return '<div class="alloc-row">' +
+    '<span class="who">' + avatar(a.providerId) + esc(a.providerName) + '</span>' +
+    badge(a.state) + (overdue ? badge('overdue') : '') +
+    '<span class="muted">' + a.qty + '개 · ' + fmtDate(a.dueDate) + (a.extendedCount ? ' · 연장 ' + a.extendedCount + '회' : '') + '</span>' +
+    '<span class="spacer"></span><span class="acts">' + acts.join('') + '</span></div>';
+}
+
+function bindNeedForm() {
+  const input = $('#needGameInput');
+  if (!input) return;
+  input.addEventListener('input', () => {
+    state.needGame = null;
+    const q = input.value.trim();
+    const info = $('#needGameInfo');
+    if (info) info.textContent = q ? '검색 중…' : '보유 목록에서 게임을 골라 주세요.';
+    clearTimeout(state.searchTimer);
+    if (!q) { hideCombo(); return; }
+    state.searchTimer = setTimeout(async () => {
+      try {
+        const data = await api('games?' + new URLSearchParams({ q, limit: '8' }));
+        state.comboResults = data.games || [];
+        renderCombo(state.comboResults);
+      } catch (err) { console.warn(err); }
+    }, 220);
+  });
+  const form = $('#needForm');
+  if (form) form.addEventListener('submit', onNeedSubmit);
+}
+
+function renderCombo(items) {
+  const list = $('#needComboList');
+  if (!list) return;
+  if (!items.length) {
+    list.innerHTML = '<div class="combo-item muted">검색 결과가 없습니다. 목록에 없으면 먼저 게임을 추가해 주세요.</div>';
+    list.classList.remove('hidden');
+    return;
+  }
+  list.innerHTML = items.map((it, idx) =>
+    '<button type="button" class="combo-item" data-action="pick-game" data-idx="' + idx + '">' +
+      '<span>' + esc(it.name) + '</span>' +
+      '<small>' + esc([it.category, it.subcategory].filter(Boolean).join(' · ') || '미분류') + ' · 내 ' + (it.qty[state.me.id] || 0) + '개(가용 ' + (it.available[state.me.id] || 0) + ')</small>' +
+    '</button>'
+  ).join('');
+  list.classList.remove('hidden');
+}
+
+function hideCombo() {
+  const list = $('#needComboList');
+  if (list) list.classList.add('hidden');
+}
+
+async function onNeedSubmit(ev) {
+  ev.preventDefault();
+  if (!state.needGame) { toast('게임을 먼저 골라 주세요.', 'error'); return; }
+  const qty = Number($('#needQty').value);
+  const useDate = $('#needDate').value;
+  const memo = $('#needMemo').value.trim();
+  try {
+    const data = await api('needs', { method: 'POST', body: { gameId: state.needGame.id, qty, useDate, memo } });
+    hideCombo();
+    $('#needGameInput').value = '';
+    const info = $('#needGameInfo');
+    if (info) info.textContent = '보유 목록에서 게임을 골라 주세요.';
+    state.needGame = null;
+    await loadNeeds();
+    await openMatchStep(data.need, data.candidates, data.selfUsed, data.shortage);
+    loadGames();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function loadNeeds() {
+  try {
+    const data = await api('needs?scope=mine&status=all');
+    state.needs = data.needs || [];
+    const box = $('#needList');
+    if (box) box.innerHTML = needListHtml();
+    if (state.tab === 'needs') {
+      const cnt = state.needs.filter(n => n.status === 'open').length;
+      const head = $('.page-sub');
+      if (head) head.textContent = TAB_TITLES.needs[1] + (cnt ? ' · 부족한 신청 ' + cnt + '건' : '');
+    }
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+/* ---------------- 매칭 모달 ---------------- */
+async function openMatchStep(need, candidates, selfUsed, shortage) {
+  const selfSum = (need.allocations || []).filter(a => a.isSelf && a.state !== 'cancelled').reduce((sum, a) => sum + a.qty, 0);
+  const used = (selfUsed === null || selfUsed === undefined) ? selfSum : selfUsed;
+  const left = (shortage === null || shortage === undefined) ? need.remaining : shortage;
+  state.pending = { need, candidates: candidates || need.candidates || [], selfUsed: used, shortage: left };
+  const cands = state.pending.candidates;
+  let leftToPick = Math.max(0, left);
+  const rows = cands.map(c => {
+    const max = Math.max(0, c.available);
+    const picked = Math.min(max, leftToPick);
+    leftToPick -= picked;
+    return '<label class="cand' + (picked > 0 ? ' selected' : '') + '" data-cand="' + c.memberId + '">' +
+      '<input type="checkbox" data-cand-check="' + c.memberId + '" ' + (picked > 0 ? 'checked' : '') + (max > 0 ? '' : ' disabled') + '>' +
+      avatar(c.memberId) +
+      '<span class="info"><b>' + esc(c.name) + '</b><small>보유 ' + c.holding + '개 · 여유 ' + c.available + '개</small></span>' +
+      '<input class="qty-input" type="number" min="0" max="' + max + '" value="' + picked + '" data-cand-qty="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
+    '</label>';
+  }).join('');
+
+  const canAuto = cands.some(c => c.available > 0);
+  openModal(
+    '<div class="modal-head"><h2>' + esc(need.gameName) + ' 받기</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<div class="modal-body">' +
+      '<div class="summary-line">필요 <b>' + need.qty + '개</b> · 내 보유분에서 <b>' + used + '개</b> 사용' +
+        (left > 0 ? ' · <b>' + left + '개</b> 부족' : ' · <b>모두 채웠습니다</b>') + '</div>' +
+      (left > 0
+        ? '<p class="section-title" style="margin-top:4px">누구에게 받을까요?</p>' +
+          '<div class="cand-list">' + rows + '</div>' +
+          '<p class="small muted" style="margin-top:10px">여유 수량까지만 고를 수 있습니다. 직접 고르거나, 여유가 많은 사람부터 자동으로 받을 수 있어요.</p>'
+        : '<p class="small muted">내 보유분으로 충분해서 다른 사람에게 받을 필요가 없습니다.</p>') +
+    '</div>' +
+    '<div class="modal-foot">' +
+      '<button class="btn text" data-action="close-modal">나중에</button>' +
+      (left > 0 && canAuto ? '<button class="btn" data-action="auto-match" data-id="' + need.id + '">자동 매칭</button>' +
+        '<button class="btn filled" data-action="manual-match" data-id="' + need.id + '">선택한 사람에게 받기</button>' : '') +
+    '</div>'
+  );
+}
+
+/* ---------------- 연장 모달 ---------------- */
+function openExtend(allocationId, currentDue) {
+  const def = currentDue ? addDays(currentDue, 7) : addDays(todayISO(), 7);
+  openModal(
+    '<div class="modal-head"><h2>반납 기간 연장</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<form id="extendForm" data-id="' + allocationId + '"><div class="modal-body">' +
+      '<div class="summary-line">지금 반납 예정일 <b>' + (currentDue ? fmtDate(currentDue) : '없음') + '</b></div>' +
+      '<div class="form-row"><label for="extDate">새 반납 예정일</label><input class="input" id="extDate" type="date" value="' + def + '" min="' + (currentDue || todayISO()) + '" required></div>' +
+      '<div class="form-row"><label for="extMemo">메모 (선택)</label><input class="input" id="extMemo" maxlength="100" placeholder="예: 다음 주 모임까지"></div>' +
+    '</div><div class="modal-foot"><button type="button" class="btn text" data-action="close-modal">취소</button><button class="btn filled" type="submit">연장하기</button></div></form>'
+  );
+}
+
+/* =====================================================================
+   이번 주 모임
+   ===================================================================== */
+function renderWeek(main) {
+  const w = state.week;
+  if (!w) { main.innerHTML = pageHead('week') + '<div class="empty">불러오는 중…</div>'; return; }
+  const isThisWeek = w.weekStart === mondayOf(todayISO());
+  main.innerHTML = pageHead('week') +
+    '<div class="week-nav">' +
+      '<button class="btn small" data-action="week-move" data-dir="-7">‹ 이전 주</button>' +
+      '<span class="week-label">' + fmtDate(w.weekStart) + ' ~ ' + fmtDate(w.weekEnd) + (isThisWeek ? ' <span class="badge info">이번 주</span>' : '') + '</span>' +
+      '<button class="btn small" data-action="week-move" data-dir="7">다음 주 ›</button>' +
+      '<button class="btn small text" data-action="week-move" data-dir="0">이번 주로</button>' +
+    '</div>' +
+    '<div class="week-grid">' +
+      weekCard('내가 줄 게임', w.giving, '내가 가져갈 게임을 받는 사람별로 봅니다.', 'giving') +
+      weekCard('내가 받을 게임', w.receiving, '받을 게임을 주는 사람별로 봅니다.', 'receiving') +
+      weekCard('내가 반납할 게임', w.returnToGive, '반납 기한이 이번 주까지인 게임입니다.', 'returnToGive') +
+      weekCard('돌려받을 게임', w.returnToGet, '다른 사람이 나에게 돌려줘야 하는 게임입니다.', 'returnToGet') +
+    '</div>' +
+    (w.selfUse && w.selfUse.length
+      ? '<div class="card" style="margin-top:16px"><div class="card-head"><h3>내가 쓸 게임 (내 보유분)</h3></div>' +
+        w.selfUse.map(i => '<div class="witem"><span class="g">' + esc(i.gameName) + '</span><span class="badge info">' + i.qty + '개</span><span class="due">' + fmtDate(i.useDate) + '</span></div>').join('') +
+        '</div>'
+      : '');
+}
+
+function weekCard(title, groups, hint, kind) {
+  const count = (groups || []).reduce((s, g) => s + g.items.length, 0);
+  let body;
+  if (!groups || !groups.length) {
+    body = '<div class="empty" style="padding:24px 8px">' + (kind === 'giving' ? '가져갈 게임이 없습니다.' : kind === 'receiving' ? '받을 게임이 없습니다.' : '해당하는 게임이 없습니다.') + '</div>';
+  } else {
+    body = groups.map(g => '<div class="wgroup">' +
+      '<div class="who">' + avatar(g.memberId) + esc(g.name) + (g.overdue ? ' ' + badge('overdue') : '') + '</div>' +
+      '<div class="witems">' + g.items.map(i => '<div class="witem">' +
+        '<span class="g">' + esc(i.gameName) + '</span>' +
+        '<span class="badge info">' + i.qty + '개</span>' +
+        (i.extendedCount ? '<span class="badge warn">연장 ' + i.extendedCount + '회</span>' : '') +
+        '<span class="due ' + (i.dueDate && i.dueDate < todayISO() ? 'overdue' : '') + '">' + (kind.startsWith('return') || kind === 'receiving' ? '반납 ' + fmtShort(i.dueDate) : fmtShort(i.useDate)) + '</span>' +
+      '</div>').join('') + '</div></div>').join('');
+  }
+  return '<div class="week-card"><div class="head"><b>' + title + '</b>' + badge(kind === 'returnToGive' || kind === 'returnToGet' ? 'warn' : 'info', count + '건') + '</div>' +
+    '<div class="body"><p class="small muted" style="margin:6px 0 2px">' + hint + '</p>' + body + '</div></div>';
+}
+
+function mondayOf(iso) {
+  const d = new Date(iso + 'T00:00:00');
+  const diff = (d.getDay() + 6) % 7;
+  d.setDate(d.getDate() - diff);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+async function loadWeek(date) {
+  try {
+    const data = await api('week?date=' + encodeURIComponent(date || todayISO()));
+    state.week = data;
+    state.weekDate = data.date;
+    if (state.tab === 'week') render();
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+/* =====================================================================
+   대여 관리
+   ===================================================================== */
+function renderRentals(main) {
+  const scope = state.rentalScope;
+  const items = state.rentals.filter(i => scope === 'all' || i.relation === scope);
+  const chips = [['all', '전체'], ['borrowed', '내가 빌린 것'], ['lent', '내가 빌려준 것'], ['self', '내 보유분 사용']]
+    .map(([v, label]) => '<button class="chip ' + (scope === v ? 'active' : '') + '" data-action="rental-scope" data-scope="' + v + '">' + label + '</button>').join('');
+  main.innerHTML = pageHead('rentals',
+      '<button class="btn" data-action="refresh-rentals">새로고침</button>') +
+    '<div class="chips">' + chips + '</div>' +
+    '<div class="table-wrap"><table class="grid" style="min-width:820px"><thead><tr>' +
+      '<th class="name">게임</th><th>관계</th><th>수량</th><th>상태</th><th>사용일</th><th>반납 예정</th><th>연장</th><th>할 일</th>' +
+    '</tr></thead><tbody>' + rentalsRows(items) + '</tbody></table></div>';
+}
+
+function rentalsRows(items) {
+  if (!items.length) return '<tr><td colspan="8"><div class="empty"><div class="big">📦</div><b>해당하는 대여 건이 없습니다.</b></div></td></tr>';
+  return items.map(a => {
+    const acts = [];
+    if (a.relation !== 'self' && a.state === 'reserved') {
+      acts.push('<button class="btn xs tonal" data-action="alloc-activate" data-id="' + a.id + '">받았어요</button>');
+      acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
+      acts.push('<button class="btn xs text danger" data-action="alloc-cancel" data-id="' + a.id + '">취소</button>');
+    } else if (a.relation === 'borrowed' && a.state === 'active') {
+      acts.push('<button class="btn xs tonal" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
+      acts.push('<button class="btn xs tonal" data-action="alloc-return" data-id="' + a.id + '">반납 완료</button>');
+    } else if (a.relation === 'lent' && a.state === 'active') {
+      acts.push('<button class="btn xs text" data-action="alloc-extend" data-id="' + a.id + '">연장</button>');
+      acts.push('<button class="btn xs text" data-action="alloc-return" data-id="' + a.id + '">돌려받음</button>');
+    }
+    const rel = a.relation === 'borrowed'
+      ? '<span class="badge rental">' + esc(a.providerName) + '에게 받음</span>'
+      : a.relation === 'lent' ? '<span class="badge self">' + esc(a.requesterName) + '에게 빌려줌</span>'
+      : '<span class="badge self">내 보유분</span>';
+    return '<tr>' +
+      '<td class="name">' + esc(a.gameName) + '<span class="cat">' + esc(a.category || '') + '</span></td>' +
+      '<td>' + rel + '</td>' +
+      '<td><span class="qty">' + a.qty + '</span></td>' +
+      '<td>' + badge(a.state) + (a.overdue ? ' ' + badge('overdue') : '') + '</td>' +
+      '<td>' + fmtShort(a.useDate) + '</td>' +
+      '<td>' + (a.dueDate ? fmtShort(a.dueDate) : '-') + '</td>' +
+      '<td>' + (a.extendedCount ? a.extendedCount + '회' : '-') + '</td>' +
+      '<td><span class="acts">' + acts.join(' ') + (acts.length ? '' : '<span class="muted small">-</span>') + '</span></td>' +
+    '</tr>';
+  }).join('');
+}
+
+async function loadRentals() {
+  try {
+    const data = await api('allocations?scope=all');
+    state.rentals = data.allocations || [];
+    if (state.tab === 'rentals') render();
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+/* =====================================================================
+   이력
+   ===================================================================== */
+function renderHistory(main) {
+  const h = state.history;
+  if (!h.data) { main.innerHTML = pageHead('history') + '<div class="empty">불러오는 중…</div>'; return; }
+  const d = h.data;
+  const years = Array.from(new Set([...(d.years || []), new Date().getFullYear()])).sort((a, b) => b - a);
+  const yearChips = years.map(y => '<button class="chip ' + (d.year === y ? 'active' : '') + '" data-action="hist-year" data-year="' + y + '">' + y + '년</button>').join('');
+  const monthChips = '<button class="chip ' + (!d.month ? 'active' : '') + '" data-action="hist-month" data-month="0">연간</button>' +
+    Array.from({ length: 12 }, (_, i) => i + 1).map(m =>
+      '<button class="chip ' + (d.month === m ? 'active' : '') + '" data-action="hist-month" data-month="' + m + '">' + m + '월</button>').join('');
+
+  const maxMonth = Math.max(1, ...d.months.map(m => m.total));
+  const matrix = d.months.map(m => {
+    const bars = state.members.map(mem => {
+      const n = m.byMember[mem.id] || 0;
+      return n ? '<i style="background:' + esc(mem.color) + ';width:' + (n / (m.total || 1) * 100) + '%"></i>' : '';
+    }).join('');
+    return '<button class="mcell ' + (d.month === m.month ? 'active' : '') + '" data-action="hist-month" data-month="' + m.month + '">' +
+      '<div class="m">' + m.month + '월</div><div class="t">' + m.total + '</div>' +
+      '<div class="bars">' + bars + '</div></button>';
+  }).join('');
+
+  let monthSection = '';
+  if (d.month) {
+    const weeks = (d.weeks || []).map(w => '<div class="wgroup"><div class="who">' + fmtShort(w.weekStart) + ' ~ ' + fmtShort(w.weekEnd) + '</div>' +
+      '<div class="witems">' + state.members.map(m => (w.byMember[m.id] ? '<span class="badge info">' + esc(m.shortName || m.name) + ' ' + w.byMember[m.id] + '</span>' : '')).join('') +
+      '<span class="muted small">합계 ' + w.total + '건</span></div></div>').join('');
+    const entries = (d.entries || []).map(e =>
+      '<tr><td class="date">' + fmtDate(e.date) + '</td>' +
+      '<td><span class="who">' + avatar(e.memberId) + ' ' + esc(memberName(e.memberId)) + '</span></td>' +
+      '<td>' + esc(e.gameName) + '</td>' +
+      '<td>' + badge(e.source === 'rental' ? 'rental' : 'sheet', e.source === 'rental' ? '대여' : '시트') + '</td></tr>').join('');
+    const top = (d.topGames || []).map(g => '<span class="tag">' + esc(g.gameName) + '<b>' + g.count + '</b></span>').join('');
+    monthSection = '<div class="grid-2" style="margin-top:16px">' +
+      '<div class="card"><div class="card-head"><h3>' + d.month + '월 주별 사용</h3></div>' + (weeks || '<div class="empty">기록이 없습니다.</div>') + '</div>' +
+      '<div class="card"><div class="card-head"><h3>많이 쓴 게임</h3></div><div class="tag-list">' + (top || '<span class="muted small">기록이 없습니다.</span>') + '</div></div>' +
+      '</div>' +
+      '<div class="card" style="margin-top:16px"><div class="card-head"><h3>' + d.month + '월 기록</h3><span class="small muted">' + (d.entries || []).length + '건</span></div>' +
+      '<div style="max-height:460px;overflow:auto"><table class="history-table"><thead><tr><th>날짜</th><th>사용한 사람</th><th>게임</th><th>출처</th></tr></thead><tbody>' +
+      (entries || '<tr><td colspan="4"><div class="empty">기록이 없습니다.</div></td></tr>') + '</tbody></table></div></div>';
+  }
+
+  main.innerHTML = pageHead('history',
+      '<div class="stat"><b>' + d.yearTotals.total + '건</b><span>' + d.year + '년 사용·대여 기록</span></div>') +
+    '<div class="year-chips">' + yearChips + '</div>' +
+    '<div class="card">' +
+      '<div class="card-head"><h3>' + d.year + '년 월별 사용</h3><span class="small muted">막대 색 = 5명</span></div>' +
+      '<div class="matrix">' + matrix + '</div>' +
+      '<div class="legend">' + state.members.map(m => '<span><i style="background:' + esc(m.color) + '"></i>' + esc(m.name) + ' ' + (d.yearTotals.byMember[m.id] || 0) + '</span>').join('') +
+      '<span><i style="background:#9aa0a6"></i>대여 기록 ' + (d.yearTotals.bySource.rental || 0) + '건</span></div>' +
+    '</div>' +
+    '<div class="month-chips" style="margin-top:16px">' + monthChips + '</div>' +
+    monthSection;
+}
+
+async function loadHistory(year, month) {
+  try {
+    const params = new URLSearchParams();
+    if (year) params.set('year', String(year));
+    if (month) params.set('month', String(month));
+    const data = await api('history?' + params.toString());
+    state.history = { year: data.year, month: data.month, data };
+    if (state.tab === 'history') render();
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+/* =====================================================================
+   설정
+   ===================================================================== */
+function renderSettings(main) {
+  const s = state.settings;
+  const st = state.stats || {};
+  main.innerHTML = pageHead('settings') +
+    '<div class="grid-2">' +
+      '<div class="card">' +
+        '<div class="card-head"><h3>입장 코드 변경</h3><span class="small muted">' + (s && s.customEntryCode ? '바뀐 코드 사용 중' : '기본 코드 1234 사용 중') + '</span></div>' +
+        '<form id="codeForm">' +
+          '<div class="form-row"><label for="curCode">지금 입장 코드</label><input class="input" id="curCode" type="password" autocomplete="current-password" required></div>' +
+          '<div class="form-2">' +
+            '<div class="form-row"><label for="newCode">새 코드 (4~12자)</label><input class="input" id="newCode" type="password" autocomplete="new-password" required></div>' +
+            '<div class="form-row"><label for="newCode2">새 코드 확인</label><input class="input" id="newCode2" type="password" autocomplete="new-password" required></div>' +
+          '</div>' +
+          '<div class="form-actions"><button class="btn filled" type="submit">코드 바꾸기</button></div>' +
+        '</form>' +
+        '<p class="small muted" style="margin-top:10px">5명이 함께 쓰는 공통 코드입니다. 바꾸면 다음 입장부터 새 코드가 필요합니다.</p>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-head"><h3>본인 전환</h3><span class="small muted">지금: ' + esc(state.me.name) + '</span></div>' +
+        '<div class="member-picker" style="justify-content:flex-start;margin:4px 0 0">' +
+          state.members.map(m => '<button class="member-card" style="width:104px;padding:12px 8px" data-action="switch-member" data-id="' + m.id + '">' +
+            '<span class="avatar" style="background:' + esc(m.color) + '">' + esc(initial(m.name)) + '</span><b>' + esc(m.name) + '</b>' +
+            '<small>보유 ' + ((st.memberTotals && st.memberTotals[m.id]) || 0) + '개</small></button>').join('') +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card" style="margin-top:16px">' +
+      '<div class="card-head"><h3>데이터</h3></div>' +
+      '<div class="stat-row">' +
+        '<div class="stat"><b>' + (st.items || 0) + '종</b><span>보드게임 + 기타</span></div>' +
+        '<div class="stat"><b>' + (st.totalQty || 0).toLocaleString() + '개</b><span>5명 보유 합계</span></div>' +
+        '<div class="stat"><b>' + (st.games || 0) + '종</b><span>보드게임</span></div>' +
+        '<div class="stat"><b>' + (st.etc || 0) + '종</b><span>기타 물품</span></div>' +
+      '</div>' +
+      '<p class="small muted" style="margin:12px 0 0">처음 데이터는 선생님들이 쓰던 구글 시트(`보드게임 보유` · `주제별 분류` · `2025년`·`2026년`)에서 그대로 가져왔습니다. ' +
+        '시트의 합계 행은 요약이라 게임 수에 넣지 않았고, 실제 보유 수량 합계는 ' + (st.totalQty || 0).toLocaleString() + '개입니다.</p>' +
+      (s && s.seededAt ? '<p class="tiny muted">초기 데이터 반영: ' + esc(String(s.seededAt).slice(0, 10)) + ' · 시드 ' + esc(s.seedVersion || '') + '</p>' : '') +
+    '</div>' +
+    '<div class="card" style="margin-top:16px">' +
+      '<div class="card-head"><h3>입장</h3></div>' +
+      '<button class="btn" data-action="logout">입장 화면으로 돌아가기</button>' +
+    '</div>';
+  const form = $('#codeForm');
+  if (form) form.addEventListener('submit', onChangeCode);
+}
+
+async function loadSettings() {
+  try {
+    state.settings = await api('settings');
+    if (state.tab === 'settings') render();
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+async function onChangeCode(ev) {
+  ev.preventDefault();
+  const currentCode = $('#curCode').value.trim();
+  const newCode = $('#newCode').value.trim();
+  const newCodeConfirm = $('#newCode2').value.trim();
+  if (newCode !== newCodeConfirm) { toast('새 코드 확인이 일치하지 않습니다.', 'error'); return; }
+  try {
+    const data = await api('settings', { method: 'POST', body: { action: 'change-code', currentCode, newCode, newCodeConfirm } });
+    toast(data.message || '입장 코드를 바꿨습니다.', 'success');
+    $('#curCode').value = ''; $('#newCode').value = ''; $('#newCode2').value = '';
+    loadSettings();
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+/* =====================================================================
+   모달 · 메뉴
+   ===================================================================== */
+function openModal(html, opts) {
+  const root = $('#modalRoot');
+  root.innerHTML = '<div class="modal-backdrop" data-action="backdrop"><div class="modal ' + ((opts && opts.wide) ? 'wide' : '') + '" role="dialog" aria-modal="true">' + html + '</div></div>';
+  document.body.style.overflow = 'hidden';
+}
+function closeModal() {
+  $('#modalRoot').innerHTML = '';
+  document.body.style.overflow = '';
+}
+function closeMeMenu() {
+  $('#meMenu').classList.add('hidden');
+  $('#meButton').setAttribute('aria-expanded', 'false');
+}
+
+/* =====================================================================
+   이벤트
+   ===================================================================== */
+document.addEventListener('click', async (ev) => {
+  const el = ev.target.closest('[data-action]');
+  if (!el) return;
+  const action = el.dataset.action;
+
+  if (action === 'backdrop') {
+    if (ev.target === el) closeModal();
+    return;
+  }
+  if (action === 'close-modal') { closeModal(); return; }
+  if (action === 'toggle-me-menu') {
+    const menu = $('#meMenu');
+    const open = menu.classList.contains('hidden');
+    menu.classList.toggle('hidden', !open);
+    $('#meButton').setAttribute('aria-expanded', String(open));
+    return;
+  }
+  if (action === 'tab') { closeModal(); setTab(el.dataset.tab); return; }
+  if (action === 'logout') { logout(); return; }
+
+  if (action === 'pick-member' || action === 'switch-member') {
+    const id = Number(el.dataset.id);
+    closeMeMenu();
+    try {
+      const data = await api('switch', { method: 'POST', body: { memberId: id } });
+      state.token = data.token;
+      localStorage.setItem('fg.token', state.token);
+      state.me = data.member;
+      const b = await api('bootstrap');
+      state.me = b.me; state.members = b.members; state.stats = b.stats; state.categories = b.categories;
+      state.games.items = []; state.needs = []; state.week = null; state.history.data = null; state.rentals = [];
+      showApp();
+      toast(data.member.name + '님으로 전환했습니다.');
+      if (state.tab === 'holds') loadGames();
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+
+  if (action === 'cat') {
+    state.games.category = el.dataset.cat;
+    state.games.offset = 0;
+    loadGames();
+    return;
+  }
+  if (action === 'page') {
+    state.games.offset = Math.max(0, state.games.offset + Number(el.dataset.dir) * state.games.limit);
+    loadGames();
+    return;
+  }
+  if (action === 'refresh-needs') { loadNeeds(); return; }
+  if (action === 'refresh-rentals') { loadRentals(); return; }
+  if (action === 'add-game') { openAddGame(); return; }
+  if (action === 'edit-hold') { openEditHold(el.dataset.id); return; }
+  if (action === 'need-game') {
+    openNeedDialog(Number(el.dataset.id), el.dataset.name);
+    return;
+  }
+  if (action === 'pick-game') {
+    const it = state.comboResults[Number(el.dataset.idx)];
+    if (!it) return;
+    state.needGame = it;
+    $('#needGameInput').value = it.name;
+    hideCombo();
+    $('#needGameInfo').innerHTML = '내 보유 <b>' + (it.qty[state.me.id] || 0) + '개</b> · 지금 가용 <b>' + (it.available[state.me.id] || 0) + '개</b>';
+    return;
+  }
+  if (action === 'match-need') {
+    const need = state.needs.find(n => n.id === Number(el.dataset.id));
+    if (!need) return;
+    try {
+      const data = await api('needs/' + need.id);
+      openMatchStep(data.need, data.need.candidates, null, data.need.remaining);
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (action === 'auto-match' || action === 'manual-match') {
+    const id = Number(el.dataset.id);
+    try {
+      let body;
+      if (action === 'auto-match') body = { auto: true };
+      else {
+        const picks = [];
+        $$('[data-cand-check]').forEach(cb => {
+          const mid = Number(cb.dataset.candCheck);
+          const qtyInput = $('[data-cand-qty="' + mid + '"]');
+          const qty = qtyInput ? Number(qtyInput.value) : 0;
+          if (cb.checked && qty > 0) picks.push({ memberId: mid, qty });
+        });
+        if (!picks.length) { toast('받을 사람을 한 명 이상 골라 주세요.', 'error'); return; }
+        body = { picks };
+      }
+      const data = await api('needs/' + id + '/allocate', { method: 'POST', body });
+      closeModal();
+      toast(data.remaining > 0 ? (data.allocatedNow + '개를 배정했습니다. ' + data.remaining + '개가 아직 부족합니다.') : '필요한 수량을 모두 채웠습니다.', 'success');
+      await loadNeeds();
+      loadGames();
+      if (state.tab === 'week') loadWeek(state.weekDate);
+      if (state.tab === 'rentals') loadRentals();
+    } catch (err) {
+      toast(err.message, 'error');
+      const d = err.data;
+      if (d && d.candidates) renderCandidatesInModal(d.candidates);
+    }
+    return;
+  }
+  if (action === 'cancel-need') {
+    if (!confirm('이 신청을 취소할까요? 받기로 한 배정도 함께 취소됩니다.')) return;
+    try {
+      await api('needs/' + el.dataset.id, { method: 'DELETE' });
+      toast('신청을 취소했습니다.');
+      loadNeeds(); loadGames();
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (action === 'alloc-activate' || action === 'alloc-return' || action === 'alloc-cancel') {
+    const id = Number(el.dataset.id);
+    const map = { 'alloc-activate': 'activate', 'alloc-return': 'return', 'alloc-cancel': 'cancel' };
+    if (map[action] === 'cancel' && !confirm('받기로 한 것을 취소할까요?')) return;
+    try {
+      await api('allocations/' + id, { method: 'PATCH', body: { action: map[action] } });
+      toast(map[action] === 'return' ? '반납 완료 — 가용 수량이 바로 복구되었습니다.' : (map[action] === 'activate' ? '대여 중으로 바꿨습니다.' : '배정을 취소했습니다.'), 'success');
+      loadNeeds(); loadGames(); loadRentals(); loadWeek(state.weekDate);
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (action === 'alloc-extend') {
+    const id = Number(el.dataset.id);
+    const all = [...state.needs.flatMap(n => n.allocations), ...state.rentals];
+    const found = all.find(a => a.id === id);
+    openExtend(id, found ? found.dueDate : null);
+    return;
+  }
+  if (action === 'week-move') {
+    const dir = Number(el.dataset.dir);
+    const base = dir === 0 ? todayISO() : addDays(state.weekDate || todayISO(), dir);
+    loadWeek(base);
+    return;
+  }
+  if (action === 'rental-scope') {
+    state.rentalScope = el.dataset.scope;
+    render();
+    return;
+  }
+  if (action === 'hist-year') {
+    loadHistory(Number(el.dataset.year), 0);
+    return;
+  }
+  if (action === 'hist-month') {
+    const m = Number(el.dataset.month);
+    loadHistory(state.history.year, m);
+    return;
+  }
+});
+
+document.addEventListener('submit', async (ev) => {
+  const form = ev.target;
+  if (form.id === 'enterForm') {
+    ev.preventDefault();
+    const code = $('#codeInput').value.trim();
+    $('#loginError').textContent = '';
+    try {
+      const data = await api('enter', { method: 'POST', body: { code } });
+      state.token = data.token;
+      localStorage.setItem('fg.token', state.token);
+      state.members = data.members || [];
+      if (data.member) { state.me = data.member; await boot(); }
+      else {
+        try {
+          const b = await api('bootstrap');
+          state.members = b.members || state.members;
+          state.stats = b.stats;
+        } catch (e) { /* 통계 없이도 선택 화면은 뜹니다 */ }
+        showMemberSelect();
+      }
+    } catch (err) {
+      $('#loginError').textContent = err.message;
+    }
+    return;
+  }
+  if (form.id === 'addGameForm') {
+    ev.preventDefault();
+    try {
+      const data = await api('games', {
+        method: 'POST',
+        body: {
+          name: $('#agName').value.trim(),
+          kind: $('#agKind').value,
+          category: $('#agCategory').value,
+          subcategory: $('#agSub').value.trim(),
+          qty: Number($('#agQty').value)
+        }
+      });
+      closeModal();
+      toast('게임을 추가했습니다.', 'success');
+      const b = await api('bootstrap');
+      state.stats = b.stats; state.categories = b.categories; state.members = b.members; state.me = b.me;
+      loadGames();
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (form.id === 'editHoldForm') {
+    ev.preventDefault();
+    try {
+      const id = Number(form.dataset.id);
+      await api('games/' + id + '/holdings', { method: 'PUT', body: { qty: Number($('#ehQty').value) } });
+      closeModal();
+      toast('내 보유 수량을 저장했습니다.', 'success');
+      const b = await api('bootstrap');
+      state.stats = b.stats;
+      loadGames();
+    } catch (err) { toast(err.message, 'error'); }
+    return;
+  }
+  if (form.id === 'extendForm') {
+    ev.preventDefault();
+    try {
+      const id = Number(form.dataset.id);
+      await api('allocations/' + id, { method: 'PATCH', body: { action: 'extend', dueDate: $('#extDate').value, memo: $('#extMemo').value.trim() } });
+      closeModal();
+      toast('반납 기간을 연장했습니다.', 'success');
+      loadNeeds(); loadRentals(); loadWeek(state.weekDate);
+    } catch (err) { toast(err.message, 'error'); }
+  }
+});
+
+/* 후보를 다시 그리는 작은 도우미 (재시도용) */
+function renderCandidatesInModal(candidates) {
+  const shortage = state.pending ? state.pending.shortage : 1;
+  const rows = candidates.map(c => {
+    const max = Math.max(0, c.available);
+    return '<label class="cand' + (max > 0 ? '' : '') + '">' +
+      '<input type="checkbox" data-cand-check="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
+      avatar(c.memberId) +
+      '<span class="info"><b>' + esc(c.name) + '</b><small>보유 ' + c.holding + '개 · 여유 ' + c.available + '개</small></span>' +
+      '<input class="qty-input" type="number" min="0" max="' + max + '" value="0" data-cand-qty="' + c.memberId + '" ' + (max > 0 ? '' : 'disabled') + '>' +
+    '</label>';
+  }).join('');
+  openModal(
+    '<div class="modal-head"><h2>받을 수 있는 사람</h2><button class="icon-btn" data-action="close-modal" aria-label="닫기">✕</button></div>' +
+    '<div class="modal-body"><div class="summary-line">' + shortage + '개가 부족합니다. 받을 사람과 수량을 골라 주세요.</div><div class="cand-list">' + rows + '</div></div>' +
+    '<div class="modal-foot"><button class="btn text" data-action="close-modal">닫기</button>' +
+    (state.pending && state.pending.need ? '<button class="btn filled" data-action="manual-match" data-id="' + state.pending.need.id + '">선택한 사람에게 받기</button>' : '') + '</div>'
+  );
+}
+
+/* 게임 행의 '신청' 버튼 → 같은 신청 흐름 */
+function openNeedDialog(gameId, gameName) {
+  const item = state.games.items.find(g => g.id === Number(gameId));
+  state.needGame = item || { id: gameId, name: gameName, qty: {}, available: {} };
+  setTab('needs');
+  setTimeout(() => {
+    if (!state.needGame) return;
+    const input = $('#needGameInput');
+    if (input) { input.value = state.needGame.name; }
+    const info = $('#needGameInfo');
+    if (info) info.innerHTML = '내 보유 <b>' + (state.needGame.qty[state.me.id] || 0) + '개</b> · 지금 가용 <b>' + (state.needGame.available[state.me.id] || 0) + '개</b>';
+    $('#needQty').focus();
+  }, 60);
+}
+
+/* 매칭 모달 — 체크박스와 수량 연결 */
+document.addEventListener('change', (ev) => {
+  const cb = ev.target.closest('[data-cand-check]');
+  if (!cb) return;
+  const mid = cb.dataset.candCheck;
+  const qty = $('[data-cand-qty="' + mid + '"]');
+  const wrap = cb.closest('.cand');
+  if (!qty) return;
+  if (!cb.checked) { qty.value = 0; }
+  else if (Number(qty.value) === 0) {
+    const max = Number(qty.max) || 0;
+    const need = (state.pending && state.pending.shortage) || 1;
+    let left = need;
+    $$('[data-cand-qty]').forEach(other => {
+      if (other === qty) return;
+      left -= Number(other.value) || 0;
+    });
+    qty.value = Math.max(0, Math.min(max, Math.max(1, left)));
+  }
+  if (wrap) wrap.classList.toggle('selected', cb.checked && Number(qty.value) > 0);
+});
+document.addEventListener('input', (ev) => {
+  const qty = ev.target.closest('[data-cand-qty]');
+  if (!qty) return;
+  const mid = qty.dataset.candQty;
+  const cb = $('[data-cand-check="' + mid + '"]');
+  const wrap = qty.closest('.cand');
+  if (cb) cb.checked = Number(qty.value) > 0;
+  if (wrap) wrap.classList.toggle('selected', cb && cb.checked && Number(qty.value) > 0);
+});
+
+/* 게임 찾기 콤보 닫기 */
+document.addEventListener('click', (ev) => {
+  if (!ev.target.closest('#needGameInput') && !ev.target.closest('#needComboList')) hideCombo();
+});
+
+/* 시작 */
+window.addEventListener('hashchange', () => {
+  const tab = window.location.hash.replace('#', '');
+  if (TAB_TITLES[tab] && tab !== state.tab) setTab(tab);
+});
+
+setTab(window.location.hash.replace('#', '') || 'holds');
+boot();

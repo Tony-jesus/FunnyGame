@@ -1,0 +1,11 @@
+# 참고용 — Cloudflare 대시보드에서 Pages 프로젝트를 만들 때는
+# Settings → Functions → D1 database bindings 에서 변수 이름 DB 로 연결하면 됩니다.
+# (아래 database_id 는 `npx wrangler d1 create boardgame-db` 결과로 채우세요)
+name = "funnygame"
+pages_build_output_dir = "public"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "boardgame-db"
+database_id = "여기에-D1-database-id"
